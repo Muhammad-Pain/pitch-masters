@@ -42,6 +42,9 @@ public:
 
 	static void go(const String &name, const godot::Dictionary &params = godot::Dictionary());
 	static void apply_quality();
+	static float dyn_scale;
+	float perf_t = -4.f;
+	int perf_n = 0;
 	void show_screen(const String &name, const godot::Dictionary &params);
 	godot::Node *get_current() const { return current; }
 	void rebuild_backdrop();

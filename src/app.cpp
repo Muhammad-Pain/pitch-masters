@@ -1,4 +1,5 @@
 #include "app.h"
+#include "match/match.h"
 #include "game_data.h"
 #include "match/stadium.h"
 #include "match/footballer.h"
@@ -8,6 +9,8 @@
 #include "sfx.h"
 #include "ui_kit.h"
 
+#include <godot_cpp/classes/display_server.hpp>
+#include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
@@ -154,18 +157,25 @@ void PMApp::_ready() {
 
 PMApp::~PMApp() { free_hero(); }
 
+float PMApp::dyn_scale = 1.f;
+
 void PMApp::apply_quality() {
 	if (!singleton || !singleton->is_inside_tree()) return;
 	GameData &g = GameData::get();
 	int q = g.eff_quality();
 	Engine::get_singleton()->set_max_fps(g.settings.fps);
 	Viewport *vp = singleton->get_viewport();
-	const float scale[4] = { 0.62f, 0.8f, 1.f, 1.f };
+	// 3D is rendered at a fixed number of lines (menus stay at the native resolution)
+	const float lines[4] = { 540.f, 720.f, 960.f, 1260.f };
+	float win_h = (float)std::min(DisplayServer::get_singleton()->window_get_size().x, DisplayServer::get_singleton()->window_get_size().y);
+	float scale3d = clampf(lines[q] / std::max(win_h, 1.f), 0.35f, 1.f) * dyn_scale;
 	const float lod[4] = { 6.f, 3.f, 1.5f, 0.75f };
-	vp->set_scaling_3d_scale(scale[q]);
+	vp->set_scaling_3d_scale(scale3d);
+	bool soft = RenderingServer::get_singleton()->get_video_adapter_name().contains("llvmpipe"); // test machines without a GPU
+	vp->set_anisotropic_filtering_level(soft ? Viewport::ANISOTROPY_DISABLED : q >= 2 ? Viewport::ANISOTROPY_8X : (q == 1 ? Viewport::ANISOTROPY_4X : Viewport::ANISOTROPY_2X));
 	vp->set_msaa_3d(q >= 3 ? Viewport::MSAA_4X : (q == 2 ? Viewport::MSAA_2X : Viewport::MSAA_DISABLED));
 	vp->set_mesh_lod_threshold(lod[q]);
-	RenderingServer::get_singleton()->directional_shadow_atlas_set_size(q >= 3 ? 4096 : 2048, true);
+	RenderingServer::get_singleton()->directional_shadow_atlas_set_size(q >= 2 ? 4096 : 2048, true);
 }
 
 void PMApp::free_hero() {
@@ -223,13 +233,13 @@ void PMApp::build_showcase() {
 	key->set_position(Vector3(-2.5f, 5.5f, 4.5f));
 	showcase->add_child(key);
 	key->look_at(Vector3(0, 1.0f, 0), Vector3(0, 1, 0));
-	key->set_param(Light3D::PARAM_ENERGY, 1.5f);
+	key->set_param(Light3D::PARAM_ENERGY, 0.55f);
 	key->set_param(Light3D::PARAM_RANGE, 14.f);
 	key->set_param(Light3D::PARAM_SPOT_ANGLE, 28.f);
 	key->set_color(Color(1.f, 0.96f, 0.9f));
 	OmniLight3D *rim = memnew(OmniLight3D);
 	rim->set_position(Vector3(1.8f, 2.2f, -1.8f));
-	rim->set_param(Light3D::PARAM_ENERGY, 1.4f);
+	rim->set_param(Light3D::PARAM_ENERGY, 0.8f);
 	rim->set_param(Light3D::PARAM_RANGE, 6.f);
 	rim->set_color(Color(0.35f, 0.8f, 1.f));
 	showcase->add_child(rim);
@@ -306,6 +316,24 @@ void PMApp::show_screen(const String &name, const Dictionary &params) {
 }
 
 void PMApp::_process(double delta) {
+	// keep the game smooth: if a match runs slowly, lower only the 3D resolution, step by step
+	bool in_match = Object::cast_to<PMMatch>(get_current()) != nullptr;
+	if (in_match && delta > 0.0 && delta < 0.5) {
+		perf_t += (float)delta;
+		perf_n++;
+		if (perf_t > 3.f) {
+			float fps = perf_n / perf_t, want = GameData::get().settings.fps == 30 ? 26.f : 42.f;
+			if (fps < want && dyn_scale > 0.62f && OS::get_singleton()->has_feature("mobile")) {
+				dyn_scale *= 0.88f;
+				apply_quality();
+			}
+			perf_t = 0.f;
+			perf_n = 0;
+		}
+	} else if (!in_match) {
+		perf_t = -4.f; // ignore loading
+		perf_n = 0;
+	}
 	if (!backdrop || !backdrop->is_visible() || !bd_cam) return;
 	bd_t += delta * 0.05;
 	float a = (float)bd_t;

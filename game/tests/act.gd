@@ -21,4 +21,15 @@ func _ready() -> void:
 			for i in 20: await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png("/home/claude/shots_cpp/act_%s.png" % s[0])
+	var cam := Camera3D.new()
+	add_child(cam)
+	cam.fov = 28
+	for k in ["close", "ball"]:
+		var b: Vector3 = m.get_ball_pos() if k == "ball" else m.get_player_pos(m.get_ctrl(0))
+		for i in 3:
+			cam.make_current()
+			if k == "ball": cam.look_at_from_position(b + Vector3(0.7, 0.5, 1.0), b)
+			else: cam.look_at_from_position(b + Vector3(1.5, 1.5, 3.6), b + Vector3(0, 1.05, 0))
+			await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png("/home/claude/shots_cpp/act_%s.png" % k)
 	get_tree().quit()

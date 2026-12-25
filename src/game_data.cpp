@@ -976,8 +976,14 @@ bool GameData::rename_card(int id, const String &n0) {
 
 int GameData::eff_quality() const {
 	if (settings.quality >= 0) return settings.quality;
-	// auto: phones start on "medium", desktops on "high"
-	return OS::get_singleton()->has_feature("mobile") ? 1 : 2;
+	// auto: phones with 6 GB of memory or more (and desktops) get "high", 4 GB "medium", weaker ones "low"
+	if (!OS::get_singleton()->has_feature("mobile")) return 2;
+	static int cached = -1;
+	if (cached < 0) {
+		double gb = (double)OS::get_singleton()->get_memory_info().get("physical", 0) / 1073741824.0;
+		cached = gb > 4.8 ? 2 : (gb > 2.9 ? 1 : 0);
+	}
+	return cached;
 }
 
 const Card *GameData::photo_card() const {

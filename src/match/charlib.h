@@ -31,6 +31,7 @@ public:
 	godot::Ref<godot::ArrayMesh> mesh;
 	godot::Ref<godot::Shader> shader;
 	godot::Ref<godot::Texture2D> digits;
+	godot::Ref<godot::Texture2D> detail_tex[6];
 	int bone_thigh_r = -1, bone_shin_r = -1, bone_thigh_l = -1, bone_shin_l = -1, bone_spine = -1;
 	int bone_upper_arm_l = -1, bone_upper_arm_r = -1, bone_head = -1;
 	godot::Transform3D spine_rest; // global rest of the upper spine (for the shirt number)

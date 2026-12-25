@@ -16,7 +16,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/label3d.hpp>
-#include <godot_cpp/classes/procedural_sky_material.hpp>
+#include <godot_cpp/classes/panorama_sky_material.hpp>
 #include <godot_cpp/classes/quad_mesh.hpp>
 #include <godot_cpp/classes/sky.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
@@ -26,6 +26,8 @@ using namespace godot;
 
 namespace pm {
 namespace stadium {
+
+static Ref<Texture2D> tex(const char *n) { return ResourceLoader::get_singleton()->load(String("res://assets/tex/") + n + ".png"); }
 
 Ref<StandardMaterial3D> mat(Color c, bool unshaded, float emission) {
 	Ref<StandardMaterial3D> m;
@@ -75,13 +77,9 @@ static void environment(Node3D *root) {
 	env.instantiate();
 	Ref<Sky> sky;
 	sky.instantiate();
-	Ref<ProceduralSkyMaterial> sm;
+	Ref<PanoramaSkyMaterial> sm;
 	sm.instantiate();
-	sm->set_sky_top_color(Color::html("050a1c"));
-	sm->set_sky_horizon_color(Color::html("1a2a55"));
-	sm->set_ground_horizon_color(Color::html("18233f"));
-	sm->set_ground_bottom_color(Color::html("0a0f1c"));
-	sm->set_sun_angle_max(0.f);
+	sm->set_panorama(tex("sky"));
 	sky->set_material(sm);
 	env->set_background(Environment::BG_SKY);
 	env->set_sky(sky);
@@ -89,7 +87,7 @@ static void environment(Node3D *root) {
 	env->set_ambient_light_color(Color::html("a9b9e6"));
 	env->set_ambient_light_energy(0.40f);
 	env->set_tonemapper(Environment::TONE_MAPPER_FILMIC);
-	env->set_tonemap_exposure(1.0f);
+	env->set_tonemap_exposure(0.90f);
 	// no glow / colour adjustments: on phones the GL Compatibility renderer may skip the post-process
 	// pass, so the look must come from lighting + tonemapping only to match on every device
 	env->set_adjustment_enabled(false);
@@ -99,7 +97,7 @@ static void environment(Node3D *root) {
 	root->add_child(we);
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
 	sun->set_rotation_degrees(Vector3(-52, 34, 0));
-	sun->set_param(Light3D::PARAM_ENERGY, 0.86f);
+	sun->set_param(Light3D::PARAM_ENERGY, 0.76f);
 	sun->set_color(Color(1.f, 0.985f, 0.95f));
 	int q = GameData::get().eff_quality();
 	sun->set_shadow(q >= 1);
@@ -121,18 +119,14 @@ static void environment(Node3D *root) {
 static const char *GRASS_SHADER = R"(
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
+uniform sampler2D turf : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D turf_n : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D macro_map : filter_linear_mipmap, repeat_enable;
 uniform vec3 c1 : source_color = vec3(0.150, 0.290, 0.125);
 uniform vec3 c2 : source_color = vec3(0.200, 0.360, 0.158);
 uniform float hl = 52.5;
 uniform float hw = 34.0;
 varying vec3 wp;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float vnoise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	float dist = length(VERTEX);
@@ -142,17 +136,23 @@ void fragment() {
 	float s = smoothstep(sw * 0.5 - e, sw * 0.5 + e, sx);
 	float sz = abs(fract((wp.z + hw) / 13.6) - 0.5) * 13.6;
 	float s2 = smoothstep(3.4 - e, 3.4 + e, sz);
-	float n = vnoise(wp.xz * 0.22) * 0.5 + vnoise(wp.xz * 1.3) * 0.3 + vnoise(wp.xz * 6.0) * 0.2;
+	vec3 m1 = texture(macro_map, wp.xz / 61.0).rgb;
+	vec3 m2 = texture(macro_map, wp.zx / 13.0 + 0.37).rgb;
+	float n = m1.r * 0.6 + m2.r * 0.4;
 	vec3 col = mix(c1, c2, s * 0.8 + s2 * 0.2);
-	col *= 0.86 + 0.26 * n;
-	col = mix(col, col * vec3(1.16, 1.06, 0.75), smoothstep(0.55, 0.8, vnoise(wp.xz * 0.6 + 7.0)) * 0.35);
-	// blades of grass near the camera, fading before they alias
-	float k = 1.0 - smoothstep(14.0, 46.0, dist);
-	if (k > 0.0) {
-		float b1 = vnoise(vec2(wp.x * 46.0, wp.z * 17.0));
-		float b2 = vnoise(vec2(wp.x * 23.0 + 5.0, wp.z * 52.0));
-		col *= 1.0 + k * ((b1 * 0.6 + b2 * 0.4) - 0.5) * 0.42;
-	}
+	col *= 0.78 + 0.44 * n;
+	col = mix(col, col * vec3(1.20, 1.06, 0.72), m1.b * 0.30);
+	// real blades of grass: two rotated layers hide the tiling
+	vec2 u1 = wp.xz * 0.5, u2 = mat2(vec2(0.829, 0.559), vec2(-0.559, 0.829)) * wp.xz * 0.31;
+	float mixk = smoothstep(0.35, 0.65, m2.g);
+	vec3 t1 = mix(texture(turf, u1).rgb, texture(turf, u2).rgb, mixk);
+	t1 = pow(t1, vec3(2.2)); // sRGB to linear by hand: identical on every GPU
+	col *= t1 / vec3(0.2847, 0.4438, 0.1247) * 0.75 + 0.25;
+	vec3 tn = mix(texture(turf_n, u1).xyz, texture(turf_n, u2).xyz, mixk) * 2.0 - 1.0;
+	float near_k = 1.0 - smoothstep(25.0, 60.0, dist);
+	// the mower bends the blades: neighbouring stripes catch the light differently
+	vec3 wn = normalize(vec3(tn.x * 0.55 * near_k + (s - 0.5) * 0.16, 1.0, tn.y * 0.55 * near_k));
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 	float wear = smoothstep(7.0, 0.0, length(vec2(abs(wp.x) - (hl - 4.0), wp.z * 0.8)));
 	wear += smoothstep(4.0, 0.0, length(wp.xz)) * 0.5;
 	col = mix(col, vec3(0.30, 0.32, 0.13), wear * 0.35 * n);
@@ -173,6 +173,9 @@ static void grass(Node3D *root) {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(sh);
+	m->set_shader_parameter("turf", tex("grass_color"));
+	m->set_shader_parameter("turf_n", tex("grass_normal"));
+	m->set_shader_parameter("macro_map", tex("grass_macro"));
 	m->set_shader_parameter("hl", HL);
 	m->set_shader_parameter("hw", HW);
 	Ref<PlaneMesh> pm;
@@ -293,7 +296,7 @@ static float g_excite = 0.f;
 static const char *CROWD_SHADER = R"(
 shader_type spatial;
 render_mode unshaded, cull_disabled;
-uniform sampler2D people : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D people : filter_linear_mipmap, repeat_disable;
 uniform vec3 home : source_color = vec3(0.7, 0.05, 0.08);
 uniform vec3 away : source_color = vec3(0.1, 0.2, 0.7);
 uniform float excite = 0.0;
@@ -312,9 +315,9 @@ vec4 person(vec2 uv, float r, vec2 dx, vec2 dy) {
 	if (p.y < 0.0 || p.y > 1.0) return vec4(0.0);
 	float pose = floor(h3 * 4.0);
 	if (hash(id + 3.3) < excite * 0.85) pose = 1.0;
-	float k = pose + 4.0 * floor(h2 * 4.0);
-	vec2 a = (vec2(mod(k, 8.0), floor(k / 8.0)) + vec2(0.02 + p.x * 0.96, 0.99 - p.y * 0.98)) / vec2(8.0, 2.0);
-	vec4 t = textureGrad(people, a, dx / vec2(8.0, 3.5), dy / vec2(8.0, 3.5));
+	float k = pose + 4.0 * floor(h2 * 15.99);
+	vec2 a = (vec2(mod(k, 16.0), floor(k / 16.0)) + vec2(0.02 + p.x * 0.96, 0.99 - p.y * 0.98)) / vec2(16.0, 4.0);
+	vec4 t = textureGrad(people, a, dx / vec2(16.0, 7.0), dy / vec2(16.0, 7.0));
 	float side = smoothstep(34.0, 46.0, wp.x);
 	vec3 club = mix(home, away, step(hash(id + 9.1), mix(0.06, 0.92, side)));
 	vec3 shirt = h2 < 0.62 ? club : (h2 < 0.78 ? vec3(0.62) : (h2 < 0.9 ? vec3(0.05, 0.06, 0.09) : vec3(0.20, 0.22, 0.28)));
@@ -429,10 +432,14 @@ static void stands(Node3D *root, Color home, Color away) {
 		m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
 		return m;
 	};
-	Ref<StandardMaterial3D> concrete = two(mat(Color::html("232b3d")));
+	Ref<StandardMaterial3D> concrete = two(mat(Color::html("4a556e")));
+	concrete->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex("concrete"));
+	concrete->set_uv1_scale(Vector3(0.18f, 0.18f, 1.f));
 	Ref<StandardMaterial3D> band = two(mat(Color::html("0a1020"), true));
 	Ref<StandardMaterial3D> strip = two(mat(Color::html("dbeafe"), true));
-	Ref<StandardMaterial3D> under = two(mat(Color::html("39445f"), true));
+	Ref<StandardMaterial3D> under = two(mat(Color::html("6b7896"), true));
+	under->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex("roof"));
+	under->set_uv1_scale(Vector3(0.12f, 0.12f, 1.f));
 	Ref<StandardMaterial3D> steel = two(mat(Color::html("8492ad"), true));
 	Ref<StandardMaterial3D> lamp = two(mat(Color::html("fffdf2"), true));
 	const float seat = 1.f / 0.62f;
@@ -483,18 +490,7 @@ static MeshInstance3D *halo(Node3D *root, Vector3 pos, float size) {
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
 	g_halo = m;
-	Ref<Gradient> gr;
-	gr.instantiate();
-	gr->set_color(0, Color(1.f, 0.98f, 0.9f, 0.75f));
-	gr->set_color(1, Color(1.f, 0.95f, 0.8f, 0.f));
-	gr->add_point(0.25f, Color(1.f, 0.97f, 0.88f, 0.28f));
-	Ref<GradientTexture2D> gt;
-	gt.instantiate();
-	gt->set_gradient(gr);
-	gt->set_fill(GradientTexture2D::FILL_RADIAL);
-	gt->set_fill_from(Vector2(0.5f, 0.5f));
-	gt->set_fill_to(Vector2(1.f, 0.5f));
-	m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, gt);
+	m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex("flare"));
 	m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
 	m->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
 	m->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);

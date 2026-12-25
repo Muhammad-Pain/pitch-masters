@@ -7,6 +7,8 @@
 #include "stadium.h"
 #include "charlib.h"
 
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/cpu_particles3d.hpp>
 #include <godot_cpp/classes/canvas_layer.hpp>
 #include <godot_cpp/classes/gradient.hpp>
@@ -227,6 +229,7 @@ void PMMatch::make_ball() {
 	Ref<Shader> sh;
 	sh.instantiate();
 	sh->set_code(R"(shader_type spatial;
+uniform sampler2D grain : filter_linear_mipmap, repeat_enable;
 varying vec3 lp;
 void vertex() { lp = VERTEX; }
 void fragment() {
@@ -253,14 +256,22 @@ void fragment() {
 	c = mix(c, vec3(0.93), core * (1.0 - smoothstep(0.984 - w, 0.984 + w, star)));
 	float seam = 1.0 - smoothstep(0.010, 0.010 + w * 1.5, b1 - b2);
 	c = mix(c, vec3(0.30, 0.32, 0.35), seam * 0.65);
-	ALBEDO = c;
-	ROUGHNESS = 0.38;
+	vec3 tw = pow(abs(n), vec3(6.0));
+	tw /= tw.x + tw.y + tw.z;
+	vec3 gr = texture(grain, n.yz * 1.7).rgb * tw.x + texture(grain, n.xz * 1.7).rgb * tw.y + texture(grain, n.xy * 1.7).rgb * tw.z;
+	float hgt = gr.b * 0.0020 - seam * 0.0060;
+	vec3 vn = normalize(NORMAL), dx = dFdx(VERTEX), dy = dFdy(VERTEX), r1 = cross(dy, vn), r2 = cross(vn, dx);
+	float det = dot(dx, r1);
+	NORMAL = normalize(abs(det) * vn - sign(det) * (dFdx(hgt) * r1 + dFdy(hgt) * r2));
+	ALBEDO = c * (0.78 + 0.26 * gr.b);
+	ROUGHNESS = 0.36;
 	SPECULAR = 0.5;
 	RIM = 0.2;
 })");
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(sh);
+	mat->set_shader_parameter("grain", Ref<Texture2D>(ResourceLoader::get_singleton()->load("res://assets/tex/leather.png")));
 	ball_node->set_material_override(mat);
 	ball_node->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
 	ball_node->set_scale(Vector3(1.35f, 1.35f, 1.35f));
