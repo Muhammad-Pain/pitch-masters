@@ -33,6 +33,12 @@ public:
 	bool human[2] = { false, false }, autoplay[2] = { false, false };
 	int ctrl[2] = { -1, -1 };
 	Vector3 in_move[2], eff_move[2];
+	bool pressing[2] = { false, false }, assist_run[2] = { false, false }, press_was[2] = { false, false };
+	String act_buf[2];
+	float act_buf_t[2] = { 0.f, 0.f }, act_buf_v[2] = { 0.f, 0.f };
+	float throw_grace = 0.f;
+	Footballer *press_on[2] = { nullptr, nullptr };
+	static constexpr float CLEAR_DIST = 48.f;
 	bool in_sprint[2] = { false, false }, in_press[2] = { false, false }, in_tpress[2] = { false, false };
 	float press_burst[2] = { 0.f, 0.f };
 	float crowd_excite = 0.f, screen_t = 0.f;
@@ -113,6 +119,11 @@ public:
 	void local_move(Vector2 v);
 	void local_sprint(bool b);
 	void local_press(bool b);
+	bool local_attack() const;
+	int get_holder() const;
+	void debug_ball(Vector3 p, Vector3 v);
+	void debug_give(int gid);
+	bool local_far() const;
 	void local_action(const String &a, float value = 0.f);
 	void toggle_auto();
 	bool local_auto() const;

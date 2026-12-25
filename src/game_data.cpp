@@ -360,7 +360,7 @@ void GameData::from_dict(const Dictionary &d) {
 	settings.last_ip = ds(st, "last_ip", "192.168.43.1", 40);
 	settings.active_patch = ds(st, "active_patch", "", 80);
 	settings.replays = (bool)st.get("replays", true);
-	settings.controls = di(st, "controls", 1, 0, 2);
+	settings.controls = di(st, "controls", 0, 0, 2);
 	settings.quality = di(st, "quality", -1, -1, 3);
 	settings.fps = (int)st.get("fps", 60) == 30 ? 30 : 60;
 	edits = d.get("edits", Dictionary());

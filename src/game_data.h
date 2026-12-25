@@ -72,7 +72,7 @@ struct League {
 struct Settings {
 	int difficulty = 1, minutes = 6, camera = 1;
 	bool sound = true, replays = true;
-	int controls = 1;  // 0 buttons, 1 buttons + gestures, 2 gestures (flick)
+	int controls = 0;  // 0 buttons, 1 buttons + gestures, 2 gestures (flick)
 	int quality = -1;  // -1 auto, 0 low, 1 medium, 2 high, 3 ultra
 	int fps = 60;
 	String last_ip = "192.168.43.1";

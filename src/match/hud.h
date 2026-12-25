@@ -27,7 +27,11 @@ class PMHud : public godot::Control {
 	int joy_index = -1;
 	Vector2 joy_center, joy_vec;
 	bool test_joy = false;
-	float shoot_hold = -1.f, press_hold = -1.f;
+	float shoot_hold = -1.f, pass_hold = -1.f;
+	String pass_name;
+	int pass_finger = -1;
+	Vector2 pass_from;
+	void fire_pass(bool lob);
 	bool tpress_on = false;
 	int controls = 1; // 0 buttons, 1 buttons + gestures, 2 gestures only
 	int ges_index = -1;

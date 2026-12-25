@@ -91,7 +91,7 @@ void PMTitle::_ready() {
 	v->add_child(gap);
 	press = kit::label(S("НАЖМИТЕ, ЧТОБЫ НАЧАТЬ"), 34, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER);
 	v->add_child(press);
-	Label *ver = kit::label(S("v3.3 • C++"), 18, kit::MUTED, HORIZONTAL_ALIGNMENT_RIGHT);
+	Label *ver = kit::label(S("v3.4 • C++"), 18, kit::MUTED, HORIZONTAL_ALIGNMENT_RIGHT);
 	add_child(ver);
 	ver->set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT);
 	ver->set_position(ver->get_position() + Vector2(-24, -16));

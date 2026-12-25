@@ -39,6 +39,9 @@ void PMMatch::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_dbg"), &PMMatch::get_dbg);
 	ClassDB::bind_method(D_METHOD("force_fulltime"), &PMMatch::force_fulltime);
 	ClassDB::bind_method(D_METHOD("debug_goal", "t"), &PMMatch::debug_goal);
+	ClassDB::bind_method(D_METHOD("get_holder"), &PMMatch::get_holder);
+	ClassDB::bind_method(D_METHOD("debug_ball", "pos", "vel"), &PMMatch::debug_ball);
+	ClassDB::bind_method(D_METHOD("debug_give", "gid"), &PMMatch::debug_give);
 	ClassDB::bind_method(D_METHOD("toggle_auto"), &PMMatch::toggle_auto);
 	ClassDB::bind_method(D_METHOD("local_has_ball"), &PMMatch::local_has_ball);
 	ClassDB::bind_method(D_METHOD("local_action", "a", "value"), &PMMatch::local_action, DEFVAL(0.0));
@@ -386,6 +389,7 @@ void PMMatch::begin_play() {
 
 void PMMatch::step(float delta) {
 	state_t += delta;
+	throw_grace -= delta;
 	for (auto *p : players) {
 		p->tackle_cd -= delta;
 		p->stun -= delta;
@@ -691,6 +695,7 @@ void PMMatch::replay_render(float delta) {
 	ball_pos = b;
 	ball_vel = (b - bprev) / std::max(delta * 0.6f, 0.001f);
 	ball_visual(delta * 0.6f);
+	cam->set_near(0.5f);
 	// cinematic camera: low, from the corner of the goal that was scored in
 	float gx = HL * dir[goal_team];
 	float side = view_side();
@@ -726,12 +731,17 @@ void PMMatch::update_camera(float delta) {
 	float side = view_side();
 	// look a little ahead of the ball in the direction of play
 	Vector3 lead(clampf(ball_vel.x * 0.35f, -6.f, 6.f), 0.f, 0.f);
-	Vector3 look(clampf(b.x + lead.x, -lim, lim), 0.f, b.z * 0.82f);
+	float lz = b.z * side * 0.80f; // + = towards the camera
+	Vector3 look(clampf(b.x + lead.x, -lim, lim), 0.f, clampf(lz, -28.f, 23.5f) * side);
 	cam_look = cam_look.lerp(look, 1.f - std::exp(-2.6f * delta));
 	float depth = cam_look.z * side;
 	float base_fov = close ? 37.f : 35.f;
-	cam->set_fov(base_fov - 7.f * clampf(-depth / 30.f, 0.f, 1.f) + 3.f * clampf(depth / 30.f, 0.f, 1.f));
-	cam->set_position(Vector3(cam_look.x, h, side * dz + cam_look.z * 0.3f));
+	cam->set_fov(base_fov - 4.f * clampf(-depth / 28.f, 0.f, 1.f) + 2.f * clampf(depth / 23.5f, 0.f, 1.f));
+	float cz = depth + dz; // distance of the camera from the halfway axis
+	cam->set_position(Vector3(cam_look.x, h, side * cz));
+	// the near stand is cut away by the near plane so it never hides the touchline
+	float pitch = std::atan2(h, dz);
+	cam->set_near(cz > 41.5f ? std::max(0.5f, (cz - 41.f) * std::cos(pitch) + h * std::sin(pitch)) : 0.5f);
 	cam->look_at(cam_look, Vector3(0, 1, 0));
 }
 
@@ -804,9 +814,19 @@ void PMMatch::update_controls(float delta) {
 		if (mv.length() < 0.1f) idle_t[t] += delta;
 		else idle_t[t] = 0.f;
 		Footballer *c = ctrl[t] >= 0 ? players[ctrl[t]] : nullptr;
-		if (holder && holder->team == t && holder->rid != R_GK) {
+		pressing[t] = false;
+		assist_run[t] = false;
+		if (holder && holder->team == t) {
 			ctrl[t] = holder->gid;
 			c = holder;
+			if (c->rid == R_GK && state == PLAY) {
+				// the keeper is yours too: walk, pass or clear; he releases the ball himself after a few seconds
+				c->hold += delta;
+				if (c->hold > 5.f) {
+					gk_distribute(c);
+					continue;
+				}
+			}
 		} else if (!holder || holder->team != t) {
 			if (pass_target && pass_target->team == t && !holder) {
 				ctrl[t] = pass_target->gid;
@@ -827,17 +847,36 @@ void PMMatch::update_controls(float delta) {
 			ctrl[t] = c->gid;
 		}
 		Vector3 em = mv;
-		if ((in_press[t] || press_burst[t] > 0.f) && holder && holder->team != t && state == PLAY) {
-			Vector3 tg = holder->pos + (own_goal(t) - holder->pos).normalized() * 0.5f;
-			Vector3 d = tg - c->pos;
-			d.y = 0;
-			em = d.length() > 0.3f ? d.normalized() : Vector3();
-			try_tackle(c, false, 0.07f);
-		} else if (mv.length() < 0.1f && !holder && pass_target == c) {
-			Vector3 d2 = ball_ground() + Vector3(ball_vel.x, 0, ball_vel.z) * 0.25f - c->pos;
-			d2.y = 0;
-			em = d2.normalized() * std::min(1.f, d2.length() / 2.f);
+		bool want_press = in_press[t] || press_burst[t] > 0.f;
+		if (act_buf_t[t] > 0.f) act_buf_t[t] -= delta;
+		if (want_press && state == PLAY && holder && holder->team != t && !gk_hands) {
+			// PRESSING: the player closest to the carrier runs at the ball by himself and wins it
+			if (!press_was[t] || holder != press_on[t]) { // on press, and again whenever the ball moves to another opponent
+				press_on[t] = holder;
+				Vector3 f = holder->pos + holder->vel * 0.5f;
+				Footballer *b = nearest_field(t, f);
+				if (b && fdist(b->pos, f) + 1.f < fdist(c->pos, f)) {
+					c = b;
+					ctrl[t] = b->gid;
+				}
+			}
+			float d = fdist(c->pos, holder->pos);
+			Vector3 tg = ball_ground();
+			if (d > 2.4f) tg = holder->pos + holder->vel * std::min(0.7f, d / 9.f) + (own_goal(t) - holder->pos).normalized() * 0.9f;
+			Vector3 dv = tg - c->pos;
+			dv.y = 0;
+			em = dv.length() > 0.15f ? dv.normalized() : Vector3();
+			pressing[t] = true;
+			try_tackle(c, false, 0.22f);
+		} else if (!holder && state == PLAY && (pass_target == c || want_press)) {
+			// receiving a pass (or chasing a loose ball): meet the ball instead of running past it
+			Vector3 dv = intercept(c) - c->pos;
+			dv.y = 0;
+			float l = dv.length();
+			em = l > 0.25f ? dv / l * std::min(1.f, l / 1.2f + 0.2f) : Vector3();
+			assist_run[t] = true;
 		}
+		press_was[t] = want_press;
 		eff_move[t] = em;
 	}
 }
@@ -866,6 +905,14 @@ void PMMatch::human_action(int t, const String &action, float value) {
 		if (restart && holder != c) begin_play();
 		return;
 	}
+	bool kick = action == "pass" || action == "through" || action == "lob" || action == "shoot";
+	if (kick && !has && !holder && state == PLAY && pass_target == c) {
+		// the ball is on its way: remember the command and play it with the first touch
+		act_buf[t] = action;
+		act_buf_v[t] = value;
+		act_buf_t[t] = 1.2f;
+		return;
+	}
 	if (action == "slide") {
 		if (!has && state == PLAY) {
 			Vector3 d = in_move[t];
@@ -886,6 +933,13 @@ void PMMatch::human_action(int t, const String &action, float value) {
 		if (has) {
 			if (restart) {
 				human_pass(t, c, "lob");
+			} else if (c->rid == R_GK || fdist(c->pos, opp_goal(t)) > CLEAR_DIST) {
+				// clearance: a long high ball forward (or where the stick points)
+				Vector3 d = in_move[t].length() > 0.2f ? in_move[t].normalized() : attack_vec(t);
+				Vector3 tg = c->pos + (d * 0.7f + attack_vec(t) * 0.5f).normalized() * 40.f;
+				tg.x = clampf(tg.x, -HL + 3.f, HL - 3.f);
+				tg.z = clampf(tg.z, -HW + 4.f, HW - 4.f);
+				kick_to(c, tg, "lob", (float)c->data.pas);
 			} else {
 				float aim = 0.f;
 				bool ha = human_aim(t, aim);
@@ -996,8 +1050,8 @@ void PMMatch::human_pass(int t, Footballer *c, const String &kind) {
 		float dist = v.length();
 		if (dist < 3.f || dist > 55.f) continue;
 		float a = v.normalized().dot(d);
-		if (a < 0.45f) continue;
-		float s = a * 2.2f - dist / 35.f + std::min(lane_clear(c->pos, m->pos, t), 4.f) / 8.f;
+		if (a < 0.3f) continue;
+		float s = a * 3.2f - dist / 32.f + std::min(lane_clear(c->pos, m->pos, t), 3.f) / 4.f;
 		if (m->rid == R_GK) s -= 0.8f;
 		if (s > bs) {
 			bs = s;
@@ -1005,6 +1059,18 @@ void PMMatch::human_pass(int t, Footballer *c, const String &kind) {
 		}
 	}
 	bool thr = state == OUT && setpiece.active && setpiece.type == "throw";
+	if (!best && kind != "lob") {
+		// nobody in that direction: the nearest free team-mate still gets the ball to his feet
+		for (auto *m : squads[t]) {
+			if (m == c || m->rid == R_GK) continue;
+			float dist = fdist(m->pos, c->pos);
+			float s = -dist / 20.f + std::min(lane_clear(c->pos, m->pos, t), 3.f) / 6.f;
+			if (dist > 3.f && s > bs) {
+				bs = s;
+				best = m;
+			}
+		}
+	}
 	if (!best) {
 		Vector3 tg = c->pos + d * (kind == "lob" ? 26.f : 14.f);
 		tg.x = clampf(tg.x, -HL - 2.f, HL + 2.f);
@@ -1068,7 +1134,18 @@ bool PMMatch::local_auto() const {
 
 bool PMMatch::local_has_ball() const {
 	if (is_client) return client_owner >= 0 && client_owner == client_ctrl[local_team];
-	return holder && holder->team == local_team && holder->rid != R_GK;
+	return holder && holder->team == local_team;
+}
+
+// attack buttons stay on while your own pass is still rolling (one-touch play)
+bool PMMatch::local_attack() const {
+	if (local_has_ball()) return true;
+	return !is_client && !holder && state == PLAY && pass_target && pass_target->team == local_team;
+}
+
+bool PMMatch::local_far() const {
+	if (is_client || !holder) return false;
+	return holder->rid == R_GK || fdist(holder->pos, opp_goal(local_team)) > CLEAR_DIST;
 }
 
 void PMMatch::hud_press(const String &n) {
@@ -1361,12 +1438,27 @@ PMMatch::PassOpt PMMatch::best_pass(const Footballer *p) const {
 	return best;
 }
 
+static float roll_speed(float d, float v_end, float &t);
+
 void PMMatch::do_pass(Footballer *p, Footballer *mate, bool through, bool lob, Vector3 lead) {
 	int t = p->team;
-	Vector3 tg = mate->pos + mate->vel * 0.35f;
+	// a normal pass goes to feet: lead the runner only by the time the ball really needs
+	Vector3 tg = mate->pos;
+	if (!lob) {
+		float rt = 0.f;
+		for (int i = 0; i < 2; i++) {
+			roll_speed(std::max(fdist(ball_pos, tg), 1.f), 7.5f, rt);
+			Vector3 ld = mate->vel * (rt * 0.55f);
+			ld.y = 0;
+			if (ld.length() > 3.f) ld = ld.normalized() * 3.f;
+			tg = mate->pos + ld;
+		}
+	} else {
+		tg += mate->vel * 0.5f;
+	}
 	if (through) {
 		Vector3 lv = lead.length() > 0.1f ? lead : attack_vec(t);
-		tg = mate->pos + lv * 5.f + mate->vel * 0.5f;
+		tg = mate->pos + lv * clampf(fdist(p->pos, mate->pos) * 0.4f, 6.f, 11.f) + mate->vel * 0.4f;
 	}
 	tg.x = clampf(tg.x, -HL + 1.f, HL - 1.f);
 	tg.z = clampf(tg.z, -HW + 1.f, HW - 1.f);
@@ -1378,15 +1470,31 @@ void PMMatch::do_pass(Footballer *p, Footballer *mate, bool through, bool lob, V
 	if (human[t] && !autoplay[t]) ctrl[t] = mate->gid;
 }
 
+// Start speed of a rolling ball that still moves at v_end after d metres (same friction as update_ball)
+static float roll_speed(float d, float v_end, float &t) {
+	float v = v_end, x = 0.f;
+	const float dt = 0.02f;
+	t = 0.f;
+	while (x < d && v < 30.f) {
+		v += (2.5f + 0.35f * v) * dt;
+		x += v * dt;
+		t += dt;
+	}
+	return v;
+}
+
 void PMMatch::kick_to(Footballer *p, Vector3 tg, const String &kind, float skill) {
+	if (kind == "throw") tg.z = clampf(tg.z, -HW + 4.f, HW - 4.f); // always throw into the pitch, never along the line
 	Vector3 flat = tg - ball_pos;
 	flat.y = 0;
 	float d = std::max(flat.length(), 0.5f);
 	float err = (100.f - skill) / 100.f * 0.11f / ai_skill[p->team];
+	if (kind != "lob") err *= human[p->team] ? 0.35f : 0.7f;
 	flat = flat.rotated(Vector3(0, 1, 0), randn(err));
 	Vector3 dv = flat.normalized();
 	if (kind == "ground") {
-		float spd = clampf((d * 1.3f + 13.f) / 2.05f, 8.f, 28.f);
+		float rt = 0.f;
+		float spd = clampf(roll_speed(d, 7.5f, rt), 9.f, 28.f);
 		ball_vel = dv * spd;
 		ball_vel.y = 0;
 	} else if (kind == "lob") {
@@ -1395,6 +1503,7 @@ void PMMatch::kick_to(Footballer *p, Vector3 tg, const String &kind, float skill
 		ball_vel = dv * sh;
 		ball_vel.y = std::min(0.5f * G * tt, 17.f);
 	} else {
+		throw_grace = 1.5f; // the ball starts behind the line: it is not "out" again until it has entered the pitch
 		float sh2 = clampf(6.f + d * 0.5f, 7.f, 16.f);
 		float t2 = d / sh2;
 		ball_vel = dv * sh2;
@@ -1466,6 +1575,8 @@ void PMMatch::try_tackle(Footballer *p, bool forced, float prob) {
 	float chance = clampf(0.36f + ((float)p->data.def - (float)holder->data.dri) / 85.f, 0.12f, 0.8f);
 	if (!is_human_ctrl(p)) chance = std::min(chance * ai_skill[p->team], 0.85f);
 	if (forced && d > 1.45f) chance *= 0.6f;
+	bool pr = is_human_ctrl(p) && pressing[p->team];
+	if (pr) chance = clampf(chance + 0.25f, 0.4f, 0.9f);
 	if (randf() < chance) {
 		Footballer *loser = holder;
 		loser->stun = 0.55f;
@@ -1473,7 +1584,7 @@ void PMMatch::try_tackle(Footballer *p, bool forced, float prob) {
 		loser->st.lost++;
 		p->st.tackles++;
 		dbg["tackles"] = (int)dbg["tackles"] + 1;
-		if (randf() < 0.55f) {
+		if (pr || randf() < 0.55f) {
 			gain(p);
 		} else {
 			Vector3 away = p->pos - loser->pos;
@@ -1516,7 +1627,12 @@ void PMMatch::gain(Footballer *p) {
 	p->think = react[p->team] * 0.5f;
 	p->hold = 0.f;
 	ball_vel = Vector3();
-	if (human[p->team] && !autoplay[p->team] && p->rid != R_GK) ctrl[p->team] = p->gid;
+	if (human[p->team] && !autoplay[p->team]) ctrl[p->team] = p->gid;
+	if (act_buf_t[p->team] > 0.f && state == PLAY && is_human_ctrl(p)) {
+		act_buf_t[p->team] = 0.f;
+		ball_pos = p->pos + p->forward() * 0.5f + Vector3(0, BR, 0);
+		human_action(p->team, act_buf[p->team], act_buf_v[p->team]);
+	}
 }
 
 void PMMatch::gk_catch(Footballer *gk) {
@@ -1580,7 +1696,8 @@ void PMMatch::move_players(float delta) {
 		if (p->stun > 0.f) {
 			desired = Vector3();
 		} else if (hm) {
-			desired = eff_move[t] * (ms * (in_sprint[t] ? 1.f : 0.74f));
+			desired = eff_move[t] * (ms * (pressing[t] ? 1.06f : (in_sprint[t] || assist_run[t] ? 1.f : 0.74f)));
+			if (p == holder && p->rid == R_GK) desired *= 0.45f;
 		} else {
 			Vector3 to = p->target - p->pos;
 			to.y = 0;
@@ -1616,6 +1733,11 @@ void PMMatch::move_players(float delta) {
 		p->pos.x = clampf(p->pos.x, -HL - 3.5f, HL + 3.5f);
 		p->pos.z = clampf(p->pos.z, -HW - 2.5f, HW + 2.5f);
 		p->pos.y = 0;
+		if (p == holder && p->rid == R_GK && gk_hands) {
+			float gx = own_goal(t).x;
+			p->pos.x = gx < 0 ? clampf(p->pos.x, gx + 0.8f, gx + 15.f) : clampf(p->pos.x, gx - 15.f, gx - 0.8f);
+			p->pos.z = clampf(p->pos.z, -19.f, 19.f);
+		}
 	}
 	size_t n = players.size();
 	for (size_t i = 0; i < n; i++) {
@@ -1851,7 +1973,7 @@ void PMMatch::header(Footballer *p) {
 	int t = p->team;
 	Vector3 goal = opp_goal(t);
 	bool near_goal = std::fabs(p->pos.x - goal.x) < 17.f && std::fabs(p->pos.z) < 16.f;
-	if (p == pass_target && !near_goal && ball_vel.y < 0.f && ball_pos.y < 1.8f) {
+	if (p == pass_target && !near_goal && ball_vel.y < 0.f && ball_pos.y < 1.9f) {
 		gain(p);
 		return;
 	}
@@ -1872,6 +1994,8 @@ void PMMatch::header(Footballer *p) {
 		ball_vel = dv * randr(10.f, 14.f);
 		ball_vel.y = randr(3.f, 6.f);
 	}
+	// next to the touchline the ball is headed back into the pitch, not over the line
+	if (!near_goal && std::fabs(p->pos.z) > HW - 9.f && ball_vel.z * p->pos.z > 0.f) ball_vel.z *= -0.7f;
 	release(p);
 	tried.insert(p->gid);
 	if (near_goal) {
@@ -1893,7 +2017,20 @@ void PMMatch::check_rules() {
 		}
 		return;
 	}
-	if (std::fabs(ball_pos.z) > HW + BR) start_setpiece("throw", 1 - last_team);
+	if (std::fabs(ball_pos.z) < HW - 0.1f) throw_grace = 0.f;
+	if (throw_grace <= 0.f && std::fabs(ball_pos.z) > HW + BR) start_setpiece("throw", 1 - last_team);
+}
+
+int PMMatch::get_holder() const { return holder ? holder->gid : -1; }
+
+void PMMatch::debug_ball(Vector3 p, Vector3 v) {
+	holder = nullptr;
+	ball_pos = p;
+	ball_vel = v;
+}
+
+void PMMatch::debug_give(int gid) {
+	if (gid >= 0 && gid < (int)players.size()) gain(players[gid]);
 }
 
 void PMMatch::debug_goal(int t) {
@@ -2004,7 +2141,7 @@ void PMMatch::setpiece_step() {
 		taker->protect = 6.f;
 		ball_pos = setpiece.spot;
 	}
-	float delay = is_human_ctrl(taker) ? 4.5f : 1.8f;
+	float delay = is_human_ctrl(taker) ? 6.f : 1.8f;
 	if (state_t > delay) {
 		ai_setpiece_kick(taker);
 		begin_play();
