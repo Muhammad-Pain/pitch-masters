@@ -33,6 +33,9 @@ struct Footballer {
 	Vector3 slide_dir;
 	bool slide_won = false;
 	float kick_anim = 0.f, dive_anim = 0.f, dive_side = 0.f, net_facing = 0.f, anim_phase = 0.f;
+	Vector3 prev_vel;
+	float lean_f = 0.f, lean_s = 0.f, head_yaw = 0.f, head_pitch = 0.f;
+	static Vector3 look_at; // the ball: heads follow it
 	String action; // one-off / celebration animation
 	float action_t = 0.f;
 	PlayerStats st;

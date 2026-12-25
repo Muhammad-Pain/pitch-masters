@@ -1,6 +1,6 @@
 extends Node
 func _ready() -> void:
-	var ps: PackedScene = load("res://assets/characters/AnimationLibrary_Godot_Standard.gltf")
+	var ps: PackedScene = load("res://assets/characters/player.gltf")
 	var n := ps.instantiate()
 	add_child(n)
 	_dump(n, 0)

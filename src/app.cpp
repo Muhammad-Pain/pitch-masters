@@ -208,10 +208,12 @@ void PMApp::build_showcase() {
 		if (!best || c.ovr > best->ovr) best = &c;
 	if (best) num = best->num;
 	uint32_t hsh = best ? (uint32_t)best->name.hash() : 7u;
-	kit.skin = CharLib::skin_tone((int)(hsh % 6));
-	kit.hair = CharLib::hair_tone((int)((hsh >> 8) % 5));
+	kit.skin = CharLib::skin_tone((int)(hsh % 3));
+	kit.hair = CharLib::hair_tone((int)((hsh >> 8) % 2));
 	kit.hair_style = (int)((hsh >> 12) % 3);
-	kit.beard = ((hsh >> 16) % 3) == 0;
+	kit.beard = ((hsh >> 16) % 3) != 0;
+	CharLib::ornament_kit(kit);
+	kit.captain = kit.cap = true;
 	hero->setup(showcase, kit, num, sh);
 	hero->pos = Vector3(0, 0, 0);
 	hero->facing = (float)Math_PI * 0.5f - 0.38f; // three-quarter view towards the camera
@@ -221,13 +223,13 @@ void PMApp::build_showcase() {
 	key->set_position(Vector3(-2.5f, 5.5f, 4.5f));
 	showcase->add_child(key);
 	key->look_at(Vector3(0, 1.0f, 0), Vector3(0, 1, 0));
-	key->set_param(Light3D::PARAM_ENERGY, 3.0f);
+	key->set_param(Light3D::PARAM_ENERGY, 1.5f);
 	key->set_param(Light3D::PARAM_RANGE, 14.f);
 	key->set_param(Light3D::PARAM_SPOT_ANGLE, 28.f);
 	key->set_color(Color(1.f, 0.96f, 0.9f));
 	OmniLight3D *rim = memnew(OmniLight3D);
 	rim->set_position(Vector3(1.8f, 2.2f, -1.8f));
-	rim->set_param(Light3D::PARAM_ENERGY, 2.2f);
+	rim->set_param(Light3D::PARAM_ENERGY, 1.4f);
 	rim->set_param(Light3D::PARAM_RANGE, 6.f);
 	rim->set_color(Color(0.35f, 0.8f, 1.f));
 	showcase->add_child(rim);
@@ -314,6 +316,7 @@ void PMApp::_process(double delta) {
 			hero->play_action(acts[(int)(hero_next) % 3], 1.8f);
 			hero_next = hero_t + 7.f + rng().randf() * 4.f;
 		}
+		Footballer::look_at = bd_cam ? bd_cam->get_position() : Vector3(0, 1.7f, 5.f);
 		hero->animate((float)delta, 0.f);
 	}
 	if (dbg_cam) {

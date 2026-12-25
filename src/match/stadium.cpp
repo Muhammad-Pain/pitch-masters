@@ -6,7 +6,10 @@
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/shader.hpp>
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
 #include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/environment.hpp>
@@ -74,16 +77,17 @@ static void environment(Node3D *root) {
 	sky.instantiate();
 	Ref<ProceduralSkyMaterial> sm;
 	sm.instantiate();
-	sm->set_sky_top_color(Color::html("0b1e4a"));
-	sm->set_sky_horizon_color(Color::html("5d7fb8"));
-	sm->set_ground_horizon_color(Color::html("3b4a63"));
-	sm->set_ground_bottom_color(Color::html("1b2333"));
+	sm->set_sky_top_color(Color::html("050a1c"));
+	sm->set_sky_horizon_color(Color::html("1a2a55"));
+	sm->set_ground_horizon_color(Color::html("18233f"));
+	sm->set_ground_bottom_color(Color::html("0a0f1c"));
+	sm->set_sun_angle_max(0.f);
 	sky->set_material(sm);
 	env->set_background(Environment::BG_SKY);
 	env->set_sky(sky);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
-	env->set_ambient_light_color(Color::html("b8c4e0"));
-	env->set_ambient_light_energy(0.45f);
+	env->set_ambient_light_color(Color::html("a9b9e6"));
+	env->set_ambient_light_energy(0.40f);
 	env->set_tonemapper(Environment::TONE_MAPPER_FILMIC);
 	env->set_tonemap_exposure(1.0f);
 	// no glow / colour adjustments: on phones the GL Compatibility renderer may skip the post-process
@@ -94,24 +98,31 @@ static void environment(Node3D *root) {
 	we->set_environment(env);
 	root->add_child(we);
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
-	sun->set_rotation_degrees(Vector3(-58, 28, 0));
-	sun->set_param(Light3D::PARAM_ENERGY, 0.92f);
-	sun->set_color(Color(1.f, 0.97f, 0.92f));
+	sun->set_rotation_degrees(Vector3(-52, 34, 0));
+	sun->set_param(Light3D::PARAM_ENERGY, 0.86f);
+	sun->set_color(Color(1.f, 0.985f, 0.95f));
 	int q = GameData::get().eff_quality();
 	sun->set_shadow(q >= 1);
 	sun->set_shadow_mode(q >= 2 ? DirectionalLight3D::SHADOW_PARALLEL_2_SPLITS : DirectionalLight3D::SHADOW_ORTHOGONAL);
 	sun->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, 95.f);
-	sun->set_param(Light3D::PARAM_SHADOW_OPACITY, 0.72f);
+	sun->set_param(Light3D::PARAM_SHADOW_OPACITY, 0.62f);
 	sun->set_param(Light3D::PARAM_SHADOW_BLUR, 1.4f);
 	sun->set_param(Light3D::PARAM_SHADOW_NORMAL_BIAS, 1.2f);
 	root->add_child(sun);
+	// second bank of floodlights from the opposite corner: fills shadows and gives players a bright edge
+	DirectionalLight3D *fill = memnew(DirectionalLight3D);
+	fill->set_rotation_degrees(Vector3(-38, 205, 0));
+	fill->set_param(Light3D::PARAM_ENERGY, 0.28f);
+	fill->set_color(Color(0.82f, 0.9f, 1.f));
+	fill->set_shadow(false);
+	root->add_child(fill);
 }
 
 static const char *GRASS_SHADER = R"(
 shader_type spatial;
 render_mode diffuse_lambert, specular_schlick_ggx;
-uniform vec3 c1 : source_color = vec3(0.165, 0.30, 0.12);
-uniform vec3 c2 : source_color = vec3(0.205, 0.36, 0.15);
+uniform vec3 c1 : source_color = vec3(0.150, 0.290, 0.125);
+uniform vec3 c2 : source_color = vec3(0.200, 0.360, 0.158);
 uniform float hl = 52.5;
 uniform float hw = 34.0;
 varying vec3 wp;
@@ -124,23 +135,34 @@ float vnoise(vec2 p) {
 }
 void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
-	float sw = (hl * 2.0) / 18.0;
-	float s = mod(floor((wp.x + hl) / sw), 2.0);
-	float ring = mod(floor(length(wp.xz) / 9.15), 2.0);
-	vec3 col = mix(c1, c2, s);
-	float n = vnoise(wp.xz * 0.25) * 0.55 + vnoise(wp.xz * 1.7) * 0.3 + vnoise(wp.xz * 11.0) * 0.15;
+	float dist = length(VERTEX);
+	float sw = (hl * 2.0) / 20.0;
+	float e = fwidth(wp.x) + 0.05;
+	float sx = abs(fract((wp.x + hl) / (sw * 2.0)) - 0.5) * 2.0 * sw;
+	float s = smoothstep(sw * 0.5 - e, sw * 0.5 + e, sx);
+	float sz = abs(fract((wp.z + hw) / 13.6) - 0.5) * 13.6;
+	float s2 = smoothstep(3.4 - e, 3.4 + e, sz);
+	float n = vnoise(wp.xz * 0.22) * 0.5 + vnoise(wp.xz * 1.3) * 0.3 + vnoise(wp.xz * 6.0) * 0.2;
+	vec3 col = mix(c1, c2, s * 0.8 + s2 * 0.2);
 	col *= 0.86 + 0.26 * n;
-	// worn grass in the goal mouths and the centre
+	col = mix(col, col * vec3(1.16, 1.06, 0.75), smoothstep(0.55, 0.8, vnoise(wp.xz * 0.6 + 7.0)) * 0.35);
+	// blades of grass near the camera, fading before they alias
+	float k = 1.0 - smoothstep(14.0, 46.0, dist);
+	if (k > 0.0) {
+		float b1 = vnoise(vec2(wp.x * 46.0, wp.z * 17.0));
+		float b2 = vnoise(vec2(wp.x * 23.0 + 5.0, wp.z * 52.0));
+		col *= 1.0 + k * ((b1 * 0.6 + b2 * 0.4) - 0.5) * 0.42;
+	}
 	float wear = smoothstep(7.0, 0.0, length(vec2(abs(wp.x) - (hl - 4.0), wp.z * 0.8)));
 	wear += smoothstep(4.0, 0.0, length(wp.xz)) * 0.5;
-	col = mix(col, vec3(0.36, 0.40, 0.18), wear * 0.35 * n);
-	float outside = max(step(hl + 0.2, abs(wp.x)), step(hw + 0.2, abs(wp.z)));
-	col *= mix(1.0, 0.8, outside);
+	col = mix(col, vec3(0.30, 0.32, 0.13), wear * 0.35 * n);
 	float edge = smoothstep(hl + 9.0, hl + 3.0, abs(wp.x)) * smoothstep(hw + 9.0, hw + 3.0, abs(wp.z));
-	col *= mix(0.72, 1.0, edge);
+	col *= mix(0.55, 1.0, edge);
+	// pools of light: slightly brighter in the middle of the pitch
+	col *= 1.08 - 0.20 * smoothstep(20.0, 62.0, length(wp.xz * vec2(0.8, 1.2)));
 	ALBEDO = col;
-	ROUGHNESS = 0.82 - 0.1 * s;
-	SPECULAR = 0.3;
+	ROUGHNESS = 0.80 - 0.12 * s;
+	SPECULAR = 0.28;
 }
 )";
 
@@ -237,7 +259,7 @@ static void goal(Node3D *root, float s, const Ref<StandardMaterial3D> &net) {
 static Ref<ShaderMaterial> led(Color c);
 
 static void boards(Node3D *root, const std::vector<String> &words) {
-	Color colors[6] = { Color::html("1d4ed8"), Color::html("0f172a"), Color::html("dc2626"), Color::html("0f172a"), Color::html("16a34a"), Color::html("0f172a") };
+	Color colors[6] = { Color::html("15803d"), Color::html("e8edf2"), Color::html("b91c1c"), Color::html("15803d"), Color::html("e8edf2"), Color::html("0f3d24") };
 	float seg = 10.f;
 	int i = 0;
 	for (float zs : { -1.f, 1.f }) {
@@ -249,6 +271,7 @@ static void boards(Node3D *root, const std::vector<String> &words) {
 			l->set_font_size(96);
 			l->set_pixel_size(0.0085f);
 			l->set_outline_size(0);
+			l->set_modulate(i % 3 == 1 ? Color::html("0f5132") : Color(1, 1, 1));
 			l->set_position(Vector3(x + seg * 0.5f, 0.48f, bz - 0.09f * zs));
 			l->set_rotation_degrees(Vector3(0, zs < 0 ? 0 : 180, 0));
 			l->set_draw_flag(Label3D::FLAG_DOUBLE_SIDED, false);
@@ -263,65 +286,69 @@ static void boards(Node3D *root, const std::vector<String> &words) {
 		}
 }
 
-static Ref<ImageTexture> crowd_texture(int seed, Color home, Color away) {
-	// 8x10 px per seat: head, shoulders, torso; rows separated by a dark step
-	const int sw = 6, sh = 10, cols = 48, rows = 8;
-	const int w = sw * cols, h = sh * rows;
-	Ref<Image> img = Image::create(w, h, false, Image::FORMAT_RGB8);
-	Color seat_a = Color::html("1b2233"), seat_b = Color::html("222b40"), step = Color::html("0c1018");
-	Color neutral[6] = { Color::html("e5e7eb"), Color::html("1f2937"), Color::html("374151"), Color::html("0f172a"), Color::html("6b7280"), Color::html("a3a3a3") };
-	Color skins[4] = { Color::html("e8b996"), Color::html("c68b62"), Color::html("8d5a3b"), Color::html("f1d0b5") };
-	for (int ry = 0; ry < rows; ry++)
-		for (int cx = 0; cx < cols; cx++) {
-			Rng r((uint64_t)(cx * 131 + ry * 977 + seed * 7919 + 1));
-			uint64_t hv = r.next();
-			bool occupied = hv % 100 < 88;
-			int k = (int)((hv >> 8) % 100);
-			Color shirt = k < 46 ? home : (k < 66 ? away : neutral[(hv >> 16) % 6]);
-			shirt = shirt.darkened((float)((hv >> 20) % 28) / 100.f);
-			Color skin = skins[(hv >> 24) % 4].darkened(0.1f);
-			int bob = (int)((hv >> 28) % 2);
-			for (int y = 0; y < sh; y++)
-				for (int x = 0; x < sw; x++) {
-					Color c = ((cx + ry) % 2 == 0) ? seat_a : seat_b;
-					if (y >= sh - 2) c = step;
-					else if (occupied) {
-						int yy = y - bob;
-						if (yy >= 1 && yy <= 2 && x >= 2 && x <= 3) c = skin;
-						else if (yy >= 3 && yy <= 7 && x >= 1 && x <= 4) c = shirt;
-						else if (yy >= 4 && yy <= 6 && (x == 0 || x == 5) && ((hv >> 30) % 5 == 0)) c = skin; // raised arms
-					}
-					img->set_pixel(cx * sw + x, ry * sh + y, c);
-				}
-		}
-	img->generate_mipmaps();
-	return ImageTexture::create_from_image(img);
-}
-
 static std::vector<Ref<ShaderMaterial>> g_crowd;
 static Ref<Shader> g_crowd_shader, g_led_shader;
 static float g_excite = 0.f;
 
 static const char *CROWD_SHADER = R"(
 shader_type spatial;
-render_mode diffuse_lambert, specular_disabled;
-uniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic;
-uniform vec2 tiles = vec2(1.0);
+render_mode unshaded, cull_disabled;
+uniform sampler2D people : filter_linear_mipmap_anisotropic, repeat_disable;
+uniform vec3 home : source_color = vec3(0.7, 0.05, 0.08);
+uniform vec3 away : source_color = vec3(0.1, 0.2, 0.7);
 uniform float excite = 0.0;
+uniform float rows = 20.0;
+varying vec3 wp;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+// one spectator of seat row r; returns colour + coverage
+vec4 person(vec2 uv, float r, vec2 dx, vec2 dy) {
+	float x = uv.x + 0.5 * mod(r, 2.0);
+	vec2 id = vec2(floor(x), r);
+	float h = hash(id), h2 = hash(id + 17.3), h3 = hash(id + 41.9);
+	if (h > 0.95 || r < 0.0 || r >= rows) return vec4(0.0);
+	float bob = max(0.0, sin(TIME * (1.8 + excite * 7.0 + h2) + h * 40.0)) * (0.02 + 0.22 * excite);
+	vec2 p = vec2(fract(x), (uv.y - r - bob) / 1.75);
+	if (p.y < 0.0 || p.y > 1.0) return vec4(0.0);
+	float pose = floor(h3 * 4.0);
+	if (hash(id + 3.3) < excite * 0.85) pose = 1.0;
+	float k = pose + 4.0 * floor(h2 * 4.0);
+	vec2 a = (vec2(mod(k, 8.0), floor(k / 8.0)) + vec2(0.02 + p.x * 0.96, 0.99 - p.y * 0.98)) / vec2(8.0, 2.0);
+	vec4 t = textureGrad(people, a, dx / vec2(8.0, 3.5), dy / vec2(8.0, 3.5));
+	float side = smoothstep(34.0, 46.0, wp.x);
+	vec3 club = mix(home, away, step(hash(id + 9.1), mix(0.06, 0.92, side)));
+	vec3 shirt = h2 < 0.62 ? club : (h2 < 0.78 ? vec3(0.62) : (h2 < 0.9 ? vec3(0.05, 0.06, 0.09) : vec3(0.20, 0.22, 0.28)));
+	vec3 skin = mix(vec3(0.62, 0.40, 0.27), vec3(0.25, 0.13, 0.08), h3 * h3);
+	vec3 c = shirt * t.r + skin * t.g + vec3(0.03, 0.025, 0.03) * t.b;
+	return vec4(c * (0.75 + 0.5 * h3) / max(t.a, 0.05) * t.a, t.a);
+}
 void fragment() {
-	vec2 uv = UV * tiles;
-	// every seat column bobs on its own phase; on a goal the whole stand jumps
-	float col = floor(uv.x * 48.0) + floor(uv.y * 8.0) * 13.0;
-	float ph = fract(sin(col * 12.9898) * 43758.5453) * 6.283;
-	float bob = sin(TIME * (2.0 + excite * 6.0) + ph) * (0.012 + excite * 0.05);
-	uv.y += max(bob, -0.02) / 8.0;
-	vec3 c = texture(tex, uv).rgb;
-	ALBEDO = c * 0.9;
-	ROUGHNESS = 1.0;
+	vec2 uv = UV; // seats along x, rows along y
+	vec2 dx = dFdx(uv), dy = dFdy(uv);
+	float r = floor(uv.y);
+	float fy = uv.y - r;
+	// seats and concrete steps behind the people
+	vec3 c = mix(vec3(0.028, 0.036, 0.062), vec3(0.055, 0.07, 0.115), smoothstep(0.1, 0.5, fy));
+	float ais = abs(fract(uv.x / 34.0) - 0.5) * 34.0;
+	float aisle = 1.0 - smoothstep(0.9, 1.1, ais);
+	vec4 b = person(uv, r, dx, dy);
+	c = mix(c, b.rgb, b.a);
+	vec4 f = person(uv, r - 1.0, dx, dy);
+	c = mix(c, f.rgb, f.a);
+	c = mix(c, vec3(0.13, 0.14, 0.17) * (0.7 + 0.3 * step(0.5, fract(uv.y * 2.0))), aisle);
+	// floodlight falls on the lower rows, the back rows stay in the shade of the roof
+	float lit = mix(1.0, 0.42, smoothstep(0.0, 1.0, uv.y / rows)) * (wp.y > 12.5 ? 0.66 : 1.0);
+	c *= lit * 1.55;
+	// camera flashes
+	vec2 id = floor(vec2(uv.x, uv.y));
+	float t = floor(TIME * 5.0);
+	float fl = step(0.9994 - 0.0022 * excite, hash(id + t * 1.7));
+	c += fl * vec3(1.0) * (1.0 - smoothstep(0.1, 0.45, length(fract(uv) - 0.5)));
+	ALBEDO = c;
 }
 )";
 
-static Ref<ShaderMaterial> crowd_material(int seed, Color home, Color away) {
+static Ref<ShaderMaterial> crowd_material(float rows, Color home, Color away) {
 	if (g_crowd_shader.is_null()) {
 		g_crowd_shader.instantiate();
 		g_crowd_shader->set_code(CROWD_SHADER);
@@ -329,71 +356,138 @@ static Ref<ShaderMaterial> crowd_material(int seed, Color home, Color away) {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
 	m->set_shader(g_crowd_shader);
-	m->set_shader_parameter("tex", crowd_texture(seed, home, away));
+	Ref<Texture2D> tx = ResourceLoader::get_singleton()->load("res://assets/stadium/crowd.png");
+	m->set_shader_parameter("people", tx);
+	m->set_shader_parameter("home", home);
+	m->set_shader_parameter("away", away);
+	m->set_shader_parameter("rows", rows);
 	m->set_shader_parameter("excite", g_excite);
 	g_crowd.push_back(m);
 	return m;
 }
 
-static void slope(Node3D *root, const Ref<ShaderMaterial> &m, float near, float far, float y0, float y1, float length, float side, bool along_x) {
-	float depth = far - near, rise = y1 - y0;
-	float slen = std::sqrt(depth * depth + rise * rise);
-	float ang = std::atan2(rise, depth);
-	Ref<QuadMesh> q;
-	q.instantiate();
-	q->set_size(Vector2(length, slen));
-	Ref<ShaderMaterial> mm = m;
-	mm->set_shader_parameter("tiles", Vector2(length / 26.f, slen / 6.5f));
-	float mid = (near + far) * 0.5f, midy = (y0 + y1) * 0.5f;
-	MeshInstance3D *mi = mesh(root, q, mm, along_x ? Vector3(mid * side, midy, 0) : Vector3(0, midy, mid * side));
-	if (along_x) mi->set_rotation(Vector3(0, -Math_PI * 0.5f * side, 0));
-	else mi->set_rotation(Vector3(0, side < 0 ? 0 : Math_PI, 0));
-	mi->rotate_object_local(Vector3(1, 0, 0), -(Math_PI * 0.5f - ang));
+// The bowl: every stand, wall and roof is a strip swept around a rounded rectangle that surrounds the pitch.
+struct Rim {
+	std::vector<Vector2> p, n;
+	Rim() {
+		const float ax = HL + 8.f, az = HW + 7.5f, r = 11.f;
+		const int seg = 9;
+		const Vector2 c[4] = { Vector2(ax - r, az - r), Vector2(-ax + r, az - r), Vector2(-ax + r, -az + r), Vector2(ax - r, -az + r) };
+		for (int q = 0; q < 4; q++)
+			for (int i = 0; i <= seg; i++) {
+				float a = (q + (float)i / seg) * (float)Math_PI * 0.5f;
+				Vector2 d(std::cos(a), std::sin(a));
+				p.push_back(c[q] + d * r);
+				n.push_back(d);
+			}
+		p.push_back(p[0]);
+		n.push_back(n[0]);
+	}
+};
+
+// profile: (distance from the rim, height) points; v runs along the profile, u along the rim (metres)
+static void sweep(Node3D *root, const Ref<Material> &m, const std::vector<Vector2> &prof, float us = 1.f, float vs = 1.f) {
+	Rim rim;
+	PackedVector3Array vv, nn;
+	PackedVector2Array uv;
+	PackedInt32Array ix;
+	int np = (int)prof.size();
+	float u = 0.f;
+	for (size_t i = 0; i < rim.p.size(); i++) {
+		if (i) u += (rim.p[i] + rim.n[i] * prof[0].x).distance_to(rim.p[i - 1] + rim.n[i - 1] * prof[0].x);
+		float v = 0.f;
+		for (int k = 0; k < np; k++) {
+			if (k) v += prof[k].distance_to(prof[k - 1]);
+			Vector2 q = rim.p[i] + rim.n[i] * prof[k].x;
+			vv.push_back(Vector3(q.x, prof[k].y, q.y));
+			Vector2 t = (k + 1 < np) ? prof[k + 1] - prof[k] : prof[k] - prof[k - 1];
+			t = t.normalized();
+			nn.push_back(Vector3(-rim.n[i].x * t.y, t.x, -rim.n[i].y * t.y));
+			uv.push_back(Vector2(u * us, v * vs));
+			if (i && k) {
+				int a = (int)(i - 1) * np + k - 1, b = (int)i * np + k - 1;
+				for (int j : { a, a + 1, b, b, a + 1, b + 1 }) ix.push_back(j);
+			}
+		}
+	}
+	Array arr;
+	arr.resize(Mesh::ARRAY_MAX);
+	arr[Mesh::ARRAY_VERTEX] = vv;
+	arr[Mesh::ARRAY_NORMAL] = nn;
+	arr[Mesh::ARRAY_TEX_UV] = uv;
+	arr[Mesh::ARRAY_INDEX] = ix;
+	Ref<ArrayMesh> am;
+	am.instantiate();
+	am->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
+	mesh(root, am, m, Vector3());
 }
+
+static MeshInstance3D *halo(Node3D *root, Vector3 pos, float size);
 
 static void stands(Node3D *root, Color home, Color away) {
-	Ref<StandardMaterial3D> concrete = mat(Color::html("2a3142"));
-	Ref<StandardMaterial3D> roof = mat(Color::html("1c2230"), false, 0.5f);
-	Ref<StandardMaterial3D> steel = mat(Color::html("8a94a6"), false, 0.35f);
-	Ref<StandardMaterial3D> band = mat(Color::html("0b1220"));
-	Ref<StandardMaterial3D> strip = mat(Color::html("e6f2ff"), true);
-	for (float zs : { -1.f, 1.f }) {
-		float length = 136.f;
-		// lower tier
-		slope(root, crowd_material(zs < 0 ? 7 : 11, home, away), HW + 8.f, HW + 24.f, 1.2f, 11.f, length, zs, false);
-		box(root, Vector3(length, 1.2f, 2.f), Vector3(0, 0.6f, (HW + 7.f) * zs), concrete);
-		// concourse band with a light strip
-		box(root, Vector3(length, 2.4f, 2.f), Vector3(0, 12.2f, (HW + 24.8f) * zs), band);
-		box(root, Vector3(length, 0.25f, 0.1f), Vector3(0, 11.6f, (HW + 23.75f) * zs), strip);
-		// upper tier
-		slope(root, crowd_material(zs < 0 ? 19 : 23, home, away), HW + 25.5f, HW + 42.f, 13.4f, 27.f, length, zs, false);
-		box(root, Vector3(length, 31.f, 1.f), Vector3(0, 15.5f, (HW + 42.5f) * zs), concrete);
-		// roof slab tilted towards the pitch + trusses
-		float ry = 33.f;
-		box(root, Vector3(length + 4.f, 0.8f, 24.f), Vector3(0, ry, (HW + 32.f) * zs), roof, Vector3(-0.09f * zs, 0, 0));
-		box(root, Vector3(length + 4.f, 0.6f, 0.6f), Vector3(0, ry - 1.1f, (HW + 20.5f) * zs), steel);
-		for (float x = -64.f; x <= 64.f; x += 16.f) {
-			box(root, Vector3(0.35f, 0.35f, 24.f), Vector3(x, ry - 0.9f, (HW + 32.f) * zs), steel, Vector3(-0.09f * zs, 0, 0));
-			box(root, Vector3(0.6f, ry, 0.6f), Vector3(x, ry * 0.5f, (HW + 43.f) * zs), steel);
-		}
-		box(root, Vector3(length + 4.f, 0.3f, 0.3f), Vector3(0, ry - 1.6f, (HW + 20.6f) * zs), strip);
+	auto two = [](const Ref<StandardMaterial3D> &m) {
+		m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		return m;
+	};
+	Ref<StandardMaterial3D> concrete = two(mat(Color::html("232b3d")));
+	Ref<StandardMaterial3D> band = two(mat(Color::html("0a1020"), true));
+	Ref<StandardMaterial3D> strip = two(mat(Color::html("dbeafe"), true));
+	Ref<StandardMaterial3D> under = two(mat(Color::html("39445f"), true));
+	Ref<StandardMaterial3D> steel = two(mat(Color::html("8492ad"), true));
+	Ref<StandardMaterial3D> lamp = two(mat(Color::html("fffdf2"), true));
+	const float seat = 1.f / 0.62f;
+	sweep(root, concrete, { Vector2(-0.6f, 0.f), Vector2(-0.6f, 1.25f), Vector2(0.4f, 1.25f) });
+	sweep(root, crowd_material(21.f, home, away), { Vector2(0.4f, 1.2f), Vector2(17.f, 11.2f) }, seat, 21.f / 19.38f);
+	sweep(root, band, { Vector2(17.f, 11.2f), Vector2(17.f, 13.9f) });
+	sweep(root, led(Color::html("15803d")), { Vector2(16.6f, 12.2f), Vector2(16.6f, 13.5f) });
+	sweep(root, strip, { Vector2(16.9f, 11.75f), Vector2(16.9f, 11.9f) });
+	sweep(root, crowd_material(20.f, home, away), { Vector2(16.9f, 13.9f), Vector2(32.f, 26.5f) }, seat, 20.f / 19.66f);
+	sweep(root, concrete, { Vector2(32.f, 26.5f), Vector2(32.f, 33.f) });
+	// arched roof with a light edge and a ring of floodlights
+	std::vector<Vector2> arch;
+	for (int i = 0; i <= 7; i++) {
+		float t = i / 7.f;
+		arch.push_back(Vector2(33.f - 24.f * t, 32.5f + 7.5f * std::sin(t * 2.1f)));
 	}
-	for (float xs : { -1.f, 1.f }) {
-		slope(root, crowd_material(xs < 0 ? 13 : 17, xs < 0 ? home : away, xs < 0 ? away : home), HL + 9.f, HL + 30.f, 1.2f, 16.f, 84.f, xs, true);
-		box(root, Vector3(2.f, 1.2f, 84.f), Vector3((HL + 8.f) * xs, 0.6f, 0), concrete);
-		box(root, Vector3(1.f, 22.f, 84.f), Vector3((HL + 30.5f) * xs, 11.f, 0), concrete);
-		box(root, Vector3(18.f, 0.7f, 88.f), Vector3((HL + 24.f) * xs, 24.f, 0), roof, Vector3(0, 0, 0.08f * xs));
+	sweep(root, under, arch);
+	Vector2 tip = arch.back();
+	sweep(root, steel, { tip + Vector2(0, -0.5f), tip + Vector2(0, 0.7f) });
+	sweep(root, strip, { tip + Vector2(-0.05f, -0.75f), tip + Vector2(-0.05f, -0.5f) });
+	Rim rim;
+	int q = GameData::get().eff_quality();
+	Vector2 prev = rim.p[0] + rim.n[0] * tip.x;
+	float acc = 0.f;
+	for (size_t i = 1; i < rim.p.size(); i++) {
+		Vector2 cur = rim.p[i] + rim.n[i] * tip.x;
+		float len = prev.distance_to(cur);
+		Vector2 dir = (cur - prev) / std::max(len, 0.001f);
+		while (acc < len) {
+			Vector2 c = prev + dir * acc;
+			Vector3 pos(c.x, tip.y - 1.5f, c.y);
+			float ry = std::atan2(-dir.y, dir.x);
+			box(root, Vector3(4.6f, 1.1f, 0.25f), pos, lamp, Vector3(0, ry, 0));
+			if (q >= 1) halo(root, pos - Vector3(c.x, 0, c.y).normalized() * 0.8f, 12.f);
+			// roof ribs
+			Vector3 in(c.x, tip.y + 0.1f, c.y), dirn(rim.n[i].x, 0, rim.n[i].y);
+			box(root, Vector3(0.35f, 0.5f, 23.f), in + dirn * 12.f + Vector3(0, -1.2f, 0), steel, Vector3(0.17f, std::atan2(dirn.x, dirn.z), 0));
+			acc += 11.f;
+		}
+		acc -= len;
+		prev = cur;
 	}
 }
 
+static Ref<StandardMaterial3D> g_halo;
 static MeshInstance3D *halo(Node3D *root, Vector3 pos, float size) {
+	if (g_halo.is_valid()) return quad(root, Vector2(size, size), pos, Vector3(), g_halo);
 	Ref<StandardMaterial3D> m;
 	m.instantiate();
+	g_halo = m;
 	Ref<Gradient> gr;
 	gr.instantiate();
-	gr->set_color(0, Color(1.f, 0.98f, 0.9f, 0.9f));
+	gr->set_color(0, Color(1.f, 0.98f, 0.9f, 0.75f));
 	gr->set_color(1, Color(1.f, 0.95f, 0.8f, 0.f));
-	gr->add_point(0.25f, Color(1.f, 0.97f, 0.88f, 0.45f));
+	gr->add_point(0.25f, Color(1.f, 0.97f, 0.88f, 0.28f));
 	Ref<GradientTexture2D> gt;
 	gt.instantiate();
 	gt->set_gradient(gr);
@@ -407,28 +501,6 @@ static MeshInstance3D *halo(Node3D *root, Vector3 pos, float size) {
 	m->set_billboard_mode(BaseMaterial3D::BILLBOARD_ENABLED);
 	m->set_depth_draw_mode(BaseMaterial3D::DEPTH_DRAW_DISABLED);
 	return quad(root, Vector2(size, size), pos, Vector3(), m);
-}
-
-static void lights(Node3D *root) {
-	Ref<StandardMaterial3D> pole = mat(Color::html("6b7484"), false, 0.4f);
-	Ref<StandardMaterial3D> frame = mat(Color::html("2b3240"));
-	Ref<StandardMaterial3D> lamp = mat(Color::html("fffbea"), true);
-	for (float xs : { -1.f, 1.f })
-		for (float zs : { -1.f, 1.f }) {
-			Vector3 p((HL + 26.f) * xs, 0, (HW + 46.f) * zs);
-			mesh(root, cyl(0.7f, 50.f, 10), pole, p + Vector3(0, 25.f, 0));
-			Node3D *head = memnew(Node3D);
-			root->add_child(head);
-			head->set_position(p + Vector3(0, 52.f, 0));
-			head->look_at_from_position(p + Vector3(0, 52.f, 0), Vector3(0, 0, 0), Vector3(0, 1, 0));
-			box(head, Vector3(10.f, 5.f, 0.6f), Vector3(0, 0, 0.2f), frame);
-			for (int r = 0; r < 3; r++)
-				for (int c = 0; c < 6; c++) {
-					Vector3 lp(-4.f + c * 1.6f, -1.6f + r * 1.6f, -0.15f);
-					box(head, Vector3(1.2f, 1.2f, 0.2f), lp, lamp);
-				}
-			halo(head, Vector3(0, 0, -1.f), 26.f);
-		}
 }
 
 static void corner_flags(Node3D *root, Color home, Color away) {
@@ -460,7 +532,7 @@ static void dugouts(Node3D *root, Color home, Color away) {
 static void big_screen(Node3D *root) {
 	Ref<StandardMaterial3D> frame = mat(Color::html("111827"));
 	Ref<StandardMaterial3D> screen = mat(Color::html("0b1a33"), true);
-	Vector3 c(HL + 22.f, 21.f, -26.f);
+	Vector3 c(HL + 23.5f, 21.f, -17.f);
 	box(root, Vector3(0.6f, 7.5f, 16.f), c, frame);
 	box(root, Vector3(0.2f, 6.6f, 15.f), c + Vector3(-0.35f, 0, 0), screen);
 	Label3D *l = memnew(Label3D);
@@ -509,6 +581,7 @@ void set_excitement(float e) {
 
 void release() {
 	g_crowd.clear();
+	g_halo.unref();
 	g_crowd_shader.unref();
 	g_led_shader.unref();
 }
@@ -524,7 +597,6 @@ void build(Node3D *root, const std::vector<String> &board_words, Color home, Col
 	g_excite = 0.f;
 	boards(root, board_words);
 	stands(root, home, away);
-	lights(root);
 	corner_flags(root, home, away);
 	dugouts(root, home, away);
 	big_screen(root);

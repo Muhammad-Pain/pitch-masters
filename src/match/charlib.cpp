@@ -1,8 +1,11 @@
 #include "charlib.h"
+#include "../game_data.h"
 
 #include <godot_cpp/classes/importer_mesh.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/skeleton3d.hpp>
 #include <godot_cpp/classes/skin.hpp>
@@ -16,9 +19,279 @@ using namespace godot;
 
 namespace pm {
 
-static const char *MODEL_PATH = "res://assets/characters/AnimationLibrary_Godot_Standard.gltf";
+static const char *MODEL_PATH = "res://assets/characters/player.gltf";
 
-enum Region { RG_SHIRT = 0, RG_SHORTS = 1, RG_SOCKS = 2, RG_BOOTS = 3, RG_SKIN = 4, RG_HAIR = 5, RG_TRIM = 6, RG_HANDS = 7 };
+static const char *KIT_SHADER = R"GLSL(shader_type spatial;
+render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
+uniform vec3 shirt : source_color = vec3(0.1, 0.3, 0.9);
+uniform vec3 shirt2 : source_color = vec3(1.0);
+uniform vec3 accent : source_color = vec3(0.0, 0.45, 0.2);
+uniform vec3 shorts : source_color = vec3(1.0);
+uniform vec3 socks : source_color = vec3(0.1, 0.3, 0.9);
+uniform vec3 boots : source_color = vec3(0.08);
+uniform vec3 skin : source_color = vec3(0.9, 0.75, 0.6);
+uniform vec3 hair : source_color = vec3(0.1, 0.08, 0.06);
+uniform vec3 gloves : source_color = vec3(0.9);
+uniform vec3 iris : source_color = vec3(0.2, 0.11, 0.05);
+uniform int pattern = 0;
+uniform bool keeper = false;
+uniform bool captain = false;
+uniform bool cap = false;
+uniform int hair_style = 0;
+uniform bool beard = false;
+uniform int number = 10;
+uniform float detail = 1.0;
+uniform sampler2D digits : filter_linear_mipmap_anisotropic, repeat_disable;
+varying flat int region;
+varying vec3 bp;
+varying float ao;
+varying float extra;
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise2(vec2 p) {
+	vec2 i = floor(p), f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void vertex() {
+	region = int(UV.x * 16.0);
+	bp = CUSTOM0.xyz;
+	ao = UV2.x;
+	extra = UV.y;
+	if (region == 5) {
+		float len = hair_style == 1 ? 0.0005 : (hair_style == 2 ? 0.015 : (hair_style == 4 ? 0.017 : 0.0055));
+		if (hair_style == 4) len *= 0.75 + 0.5 * noise2(bp.xz * 90.0 + bp.y * 60.0);
+		if (hair_style == 2) len *= 0.6 + 0.7 * smoothstep(1.72, 1.80, bp.y) + 0.25 * noise2(vec2(bp.x * 70.0, bp.z * 18.0));
+		if (cap) len = min(len, 0.004);
+		VERTEX += NORMAL * len * extra;
+		if (hair_style == 3) VERTEX = vec3(0.0);
+	}
+	if (region == 9 && !cap) VERTEX = vec3(0.0);
+}
+float aa(float edge, float v) { float w = max(fwidth(v), 0.0001); return smoothstep(edge - w, edge + w, v); }
+float band(float v, float a, float b) { return aa(a, v) * (1.0 - aa(b, v)); }
+float digit(int n, vec2 p) {
+	if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return 0.0;
+	return textureLod(digits, vec2((float(n) + p.x) / 10.0, 1.0 - p.y), clamp(log2(max(length(dFdx(p)), length(dFdy(p))) * 128.0), 0.0, 4.0)).r;
+}
+// jersey number centred in p, digit height 1
+float jersey(vec2 p) {
+	const float w = 0.80;
+	if (number > 9) return max(digit(number / 10, vec2((p.x + w) / w, p.y + 0.5)), digit(number % 10, vec2(p.x / w, p.y + 0.5)));
+	return digit(number, vec2(p.x / w + 0.5, p.y + 0.5));
+}
+// woven ornament: rows of stepped rhombs with small crosses (original design)
+float ornament(vec2 p) {
+	vec2 c = fract(p) - 0.5;
+	float d = abs(c.x) + abs(c.y);
+	float r = band(d, 0.30, 0.42) + (1.0 - aa(0.14, d));
+	vec2 q = fract(p + 0.5) - 0.5;
+	r += (1.0 - aa(0.045, min(abs(q.x), abs(q.y)))) * (1.0 - aa(0.16, max(abs(q.x), abs(q.y))));
+	return clamp(r, 0.0, 1.0);
+}
+float hairline(vec3 p) {
+	float x = abs(p.x);
+	float front = 1.762 - 2.2 * x * x - 0.030 * smoothstep(0.045, 0.075, x);
+	float side = 1.700;
+	return p.z > 0.055 ? front : (p.z > 0.0 ? mix(side, front, smoothstep(0.03, 0.055, p.z)) : mix(1.612, side, smoothstep(-0.045, 0.0, p.z)));
+}
+void fragment() {
+	vec3 c = skin;
+	float rough = 0.55, spec = 0.4, h = 0.0, light = 0.0;
+	float ax = abs(bp.x);
+	float near_f = detail * (1.0 - smoothstep(6.0, 16.0, -VERTEX.z)); // fine detail only close to the camera
+	float ang = atan(bp.x, bp.z);
+	if (region == 6 || region == 4 || region == 7) {
+		// ---- skin
+		c = skin * (0.94 + 0.10 * noise2(bp.xy * 40.0 + bp.z * 30.0));
+		rough = 0.52;
+		h += near_f * 0.00012 * noise2(vec2(bp.x + bp.z, bp.y) * 900.0);
+		light = 0.10;
+		if (region == 4 && keeper && bp.y > 1.2) { c = shirt; rough = 0.75; light = 0.0; }
+		if (region == 7 && keeper) { c = mix(gloves, shirt, band(abs(ax - 0.80), 0.0, 0.012)); rough = 0.6; light = 0.0; }
+		if (region == 6 && bp.y > 1.545) {
+			float front = smoothstep(0.035, 0.075, bp.z);
+			vec2 f = vec2(ax, bp.y);
+			float strand = noise2(vec2(ax * 900.0 + bp.y * 260.0, bp.y * 220.0));
+			// warm cheeks, nose and ears; darker eye sockets
+			c = mix(c, c * vec3(1.06, 0.84, 0.80), 0.55 * front * (1.0 - smoothstep(0.012, 0.035, length((f - vec2(0.046, 1.648)) * vec2(1.0, 1.2)))));
+			c = mix(c, c * vec3(1.05, 0.86, 0.82), 0.5 * front * (1.0 - smoothstep(0.008, 0.022, length(f - vec2(0.0, 1.645)))));
+			c = mix(c, c * vec3(1.04, 0.85, 0.82), 0.5 * smoothstep(0.074, 0.082, ax));
+			c *= 1.0 - 0.20 * front * (1.0 - smoothstep(0.012, 0.030, length((f - vec2(0.033, 1.688)) * vec2(1.0, 1.5))));
+			// lips
+			float lw = 0.0265;
+			float t = clamp(ax / lw, 0.0, 1.0);
+			float up = 1.6205 - 0.0065 * t * t + 0.0012 * smoothstep(0.0, 0.3, t), lo = 1.6015 + 0.0115 * t * t;
+			float lip = front * (1.0 - smoothstep(lw * 0.92, lw, ax)) * smoothstep(lo - 0.0015, lo + 0.0015, bp.y) * (1.0 - smoothstep(up - 0.0015, up + 0.0015, bp.y));
+			c = mix(c, skin * vec3(0.80, 0.50, 0.47), lip * 0.75);
+			rough = mix(rough, 0.35, lip);
+			// brows
+			float by = 1.7065 + 0.0035 * smoothstep(0.012, 0.042, ax) - 0.007 * smoothstep(0.044, 0.062, ax);
+			float bw = mix(0.0052, 0.0022, smoothstep(0.03, 0.06, ax));
+			float brow = front * (1.0 - smoothstep(bw * 0.55, bw * 1.15, abs(bp.y - by))) * smoothstep(0.011, 0.017, ax) * (1.0 - smoothstep(0.054, 0.062, ax));
+			c = mix(c, hair * 0.8, brow * (0.72 + 0.28 * strand));
+			// lash line
+			// beard: jaw, chin and moustache; a light stubble when shaved
+			float jaw = 1.598 + 0.020 * smoothstep(0.030, 0.052, ax) + 0.034 * smoothstep(0.054, 0.070, ax);
+			float bd = (1.0 - smoothstep(jaw - 0.010, jaw + 0.006, bp.y)) * smoothstep(1.550, 1.568, bp.y + 0.35 * max(0.05 - bp.z, 0.0) * 0.0);
+			bd *= smoothstep(0.012, 0.034, bp.z) * (1.0 - 0.45 * smoothstep(0.036, 0.060, ax));
+			float mo = front * smoothstep(1.619, 1.622, bp.y) * (1.0 - smoothstep(1.630, 1.634, bp.y)) * (1.0 - smoothstep(0.028, 0.036, ax));
+			float gl = front * smoothstep(0.024, 0.030, ax) * (1.0 - smoothstep(0.036, 0.046, ax)) * (1.0 - smoothstep(1.626, 1.633, bp.y));
+			bd = clamp(max(max(bd, mo), gl), 0.0, 1.0) * (1.0 - lip);
+			float sb = smoothstep(0.066, 0.072, ax) * smoothstep(0.010, 0.020, bp.z) * (1.0 - smoothstep(0.050, 0.062, bp.z)) * smoothstep(1.64, 1.66, bp.y) * (1.0 - smoothstep(1.71, 1.72, bp.y));
+			bd = max(bd, sb);
+			c = mix(c, hair * (0.75 + 0.5 * strand), bd * (beard ? 0.46 + 0.40 * strand : 0.10));
+			rough = mix(rough, 0.85, beard ? bd : 0.0);
+			// scalp under the hair shell
+			float on_ear = step(0.075, ax) * step(-0.03, bp.z) * step(bp.z, 0.045) * step(bp.y, 1.725);
+			float hl = smoothstep(-0.004, 0.005, bp.y - hairline(bp) + (strand - 0.5) * 0.008) * (1.0 - on_ear);
+			float dens = hair_style == 3 ? 0.18 : (hair_style == 1 ? 0.72 : 1.0);
+			c = mix(c, hair * (0.75 + 0.4 * strand), hl * dens);
+			rough = mix(rough, 0.8, hl * dens);
+		}
+	} else if (region == 5) {
+		// ---- hair shell with combed strands
+		vec2 sp = hair_style == 4 ? vec2(bp.x + bp.y, bp.z - bp.y) * 260.0 : vec2(bp.x * 620.0 + noise2(bp.xz * 40.0) * 5.0, (bp.z + bp.y) * 60.0);
+		float s = noise2(sp);
+		c = hair * (0.55 + 0.9 * s);
+		if (hair_style == 1) c = mix(skin * 0.75, hair, 0.75) * (0.85 + 0.3 * s);
+		h += near_f * 0.0012 * s;
+		rough = 0.62;
+		spec = 0.3;
+	} else if (region == 8) {
+		// ---- eyes
+		float r = acos(clamp(extra, -1.0, 1.0));
+		c = vec3(0.86, 0.84, 0.82) * (1.0 - 0.25 * smoothstep(0.5, 1.2, r));
+		float ir = 1.0 - smoothstep(0.42, 0.47, r);
+		c = mix(c, iris * (0.7 + 0.9 * smoothstep(0.15, 0.4, r)) * (1.0 - 0.6 * smoothstep(0.36, 0.46, r)), ir);
+		c = mix(c, vec3(0.008), 1.0 - smoothstep(0.17, 0.21, r));
+		rough = 0.08;
+		spec = 0.6;
+	} else if (region == 9) {
+		// ---- embroidered cap: black with white arches and almond motifs
+		float a = atan(bp.x, bp.z - 0.025) / 6.28318;
+		c = vec3(0.012);
+		float w = 0.0;
+		if (extra < 0.34) {
+			vec2 q = vec2(fract(a * 24.0) - 0.5, extra / 0.34);
+			w = band(length(vec2(q.x, q.y - 0.15) * vec2(1.0, 0.7)), 0.34, 0.42) + (1.0 - aa(0.07, length(q - vec2(0.0, 0.3)))) + band(extra, 0.0, 0.04) + band(extra, 0.30, 0.335);
+		} else {
+			vec2 q = vec2(fract(a * 4.0) - 0.5, (extra - 0.36) / 0.6);
+			vec2 e = (q - vec2(0.06 * sin(q.y * 4.0), 0.42)) * vec2(3.4 - q.y * 0.8, 2.3);
+			float l = length(e);
+			w = band(l, 0.62, 0.72) + band(l, 0.34, 0.41) * 0.8 + (1.0 - aa(0.12, l));
+		}
+		c = mix(c, vec3(0.52), clamp(w, 0.0, 1.0) * (0.85 + 0.15 * hash2(floor(vec2(a * 900.0, extra * 90.0)))));
+		h += near_f * 0.0006 * w;
+		rough = 0.85;
+	} else if (region == 0) {
+		// ---- shirt
+		c = shirt;
+		vec3 t2 = shirt2;
+		if (pattern == 1) c = mix(c, t2, aa(0.0, sin(bp.x * 44.0)));
+		else if (pattern == 2) c = mix(c, t2, aa(0.0, sin(bp.y * 40.0)) * step(ax, 0.21));
+		else if (pattern == 3) c = mix(c, t2, 1.0 - aa(0.055, abs(bp.x + (bp.y - 1.2) * 0.8)));
+		else if (pattern == 4) c = mix(c, t2, aa(0.0, bp.x));
+		else if (pattern == 5) {
+			// ornamental kit: lace bands on the shoulders, tonal rhombs on the body (own pattern)
+			float yl = bp.y - (1.405 + 0.030 * smoothstep(0.10, 0.17, ax));
+			float yoke = aa(0.0, yl) * aa(0.070, ax) * (1.0 - aa(0.300, ax));
+			float across = bp.z > -0.055 ? yl : 0.12 - yl * 0.5; // runs over the shoulder
+			vec2 q = vec2(ax * 46.0, across * 46.0);
+			float row = floor(q.y);
+			float lace = mod(row, 2.0) < 0.5 ? ornament(q) : ornament(q * vec2(2.0, 1.0) + 0.5) * 0.8;
+			lace = max(lace, 1.0 - aa(0.10, min(fract(q.y), 1.0 - fract(q.y))));
+			lace = mix(lace, 0.45, smoothstep(0.25, 0.8, fwidth(q.x))); // fades to a flat tint far away
+			c = mix(c, t2, yoke * lace * 0.92);
+			float big = abs(fract(bp.x * 4.4 + 0.5) - 0.5) / 4.4 + abs(fract(bp.y * 3.1) - 0.5) / 3.1 * 0.72;
+			float tone = (aa(0.0, sin(big * 190.0)) * 0.6 + ornament(bp.xy * 34.0) * 0.4) * (1.0 - yoke) * step(ax, 0.22) * step(0.0, bp.z);
+			c *= 1.0 - 0.16 * tone * detail;
+		} else {
+			c *= 1.0 - 0.05 * aa(0.0, sin((bp.y + ax * 0.5) * 60.0));
+		}
+		// cuffs, hem, collar
+		float cuff = aa(0.378, ax);
+		c = mix(c, pattern == 5 ? mix(accent, t2, ornament(vec2(ang * 10.0, (ax - 0.378) * 46.0))) : t2, cuff);
+		c = mix(c, pattern == 5 ? mix(accent, t2, step(0.5, extra)) : t2, step(0.5, extra));
+		// open V-neck
+		float v = (1.0 - aa(0.0, ax - (bp.y - 1.440) * 0.75)) * step(0.0, bp.z);
+		float vt = (1.0 - aa(0.011, ax - (bp.y - 1.440) * 0.75)) * step(0.0, bp.z) * step(ax, 0.062);
+		c = mix(c, pattern == 5 ? mix(t2, accent, band(ax - (bp.y - 1.440) * 0.75, 0.0065, 0.011)) : t2, vt);
+		c = mix(c, skin * 0.9, v);
+		// crest (own shield) over the heart
+		vec2 cr = (bp.xy - vec2(0.078, 1.345)) / 0.026;
+		float sh = max(abs(cr.x) * 0.95, max(cr.y, -cr.y * 0.75 + abs(cr.x) * 0.55));
+		if (bp.z > 0.0) {
+			c = mix(c, t2, 1.0 - aa(1.0, sh));
+			c = mix(c, accent, (1.0 - aa(0.80, sh)));
+			c = mix(c, t2, band(length(cr), 0.28, 0.45));
+		}
+		// numbers
+		float bn = bp.z < -0.02 ? jersey((bp.xy - vec2(0.0, 1.245)) * vec2(-1.0, 1.0) / 0.215) : jersey((bp.xy - vec2(0.0, 1.235)) / 0.088);
+		vec3 nc = dot(c, vec3(0.3, 0.6, 0.1)) > 0.35 && pattern != 1 && pattern != 2 ? (dot(t2, vec3(0.33)) > 0.6 ? vec3(0.03) : t2) : t2;
+		if (pattern == 5) { // gold edge around the digits
+			c = mix(c, vec3(0.62, 0.40, 0.12), smoothstep(0.12, 0.35, bn) * step(ax, 0.19));
+			bn = smoothstep(0.62, 0.80, bn);
+			nc = t2;
+		}
+		c = mix(c, nc, bn * step(ax, 0.19));
+		// captain's armband
+		if (captain && bp.x > 0.0) c = mix(c, mix(vec3(0.55, 0.012, 0.02), mix(vec3(0.90), vec3(0.0, 0.26, 0.09), aa(0.368, ax)), aa(0.330, ax)), band(ax, 0.318, 0.392));
+		h += near_f * (0.0014 * noise2(vec2(ang * 5.0 + bp.y * 9.0, bp.y * 16.0 - ang * 2.0)));
+		rough = 0.78;
+		spec = 0.25;
+	} else if (region == 1) {
+		c = shorts;
+		float s = sign(bp.x);
+		float side = (1.0 - aa(0.016, abs(bp.z + 0.004))) * step(0.13, ax);
+		if (pattern == 5) {
+			float pw = 0.030 - 0.030 * smoothstep(0.70, 0.665, bp.y); // panel that ends in a point
+			float pz = abs(bp.z + 0.004);
+			c = mix(c, mix(shirt, vec3(0.92), ornament(vec2(pz * 34.0, bp.y * 26.0)) * step(pz, pw * 0.8)), (1.0 - aa(pw, pz)) * step(0.13, ax) * step(0.665, bp.y));
+			c = mix(c, mix(accent, shirt, aa(0.597, bp.y)), 1.0 - aa(0.608, bp.y));
+		} else c = mix(c, shirt, side);
+		c = mix(c, dot(shorts, vec3(0.33)) > 0.45 ? shirt : vec3(0.95), jersey((bp.xy - vec2(0.105, 0.70)) / 0.062) * step(0.0, bp.z) * (distance(shorts, shirt) > 0.2 ? 1.0 : 0.0));
+		h += near_f * 0.0014 * noise2(vec2(ang * 6.0, bp.y * 14.0));
+		rough = 0.78;
+		spec = 0.25;
+	} else if (region == 2) {
+		c = socks;
+		c = mix(c, pattern == 5 ? accent : shirt2, pattern == 5 ? band(bp.y, 0.392, 0.402) : band(bp.y, 0.405, 0.430));
+		h += near_f * 0.0004 * sin(atan(bp.x - sign(bp.x) * 0.089, bp.z) * 60.0);
+		rough = 0.9;
+		spec = 0.15;
+	} else if (region == 3) {
+		c = boots;
+		float st = aa(0.35, sin((bp.y * 0.9 + bp.z * 0.5) * 190.0)) * step(0.03, bp.y) * step(bp.y, 0.075) * step(-0.01, bp.z) * step(bp.z, 0.06);
+		vec3 bc = dot(boots, vec3(0.33)) > 0.5 ? (pattern == 5 ? accent : vec3(0.05)) : vec3(0.95);
+		c = mix(c, bc, st * 0.85);
+		c = mix(c, bc, 1.0 - aa(0.018, bp.y));
+		// laces
+		float lx = bp.x - sign(bp.x) * 0.087;
+		if (pattern == 5) c = mix(c, vec3(0.03, 0.035, 0.07), max(1.0 - aa(-0.055, bp.z - 0.1 * (bp.y - 0.05)), step(0.10, bp.y)));
+		c = mix(c, pattern == 5 ? vec3(0.03, 0.035, 0.07) : vec3(0.9), aa(-0.2, sin(bp.z * 420.0)) * (1.0 - aa(0.013, abs(lx))) * step(0.02, bp.z) * step(bp.z, 0.085) * step(0.065, bp.y) * 0.8);
+		rough = 0.32;
+		spec = 0.55;
+	} else if (region == 10) { c = vec3(0.012, 0.009, 0.008); rough = 0.8; }
+	else { c = vec3(0.10); rough = 0.4; }
+	vec3 n = normalize(NORMAL);
+	if (near_f > 0.01) {
+		vec3 dx = dFdx(VERTEX), dy = dFdy(VERTEX);
+		vec3 r1 = cross(dy, n), r2 = cross(n, dx);
+		float det = dot(dx, r1);
+		vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+		n = normalize(abs(det) * n - g);
+	}
+	NORMAL = n;
+	if (!FRONT_FACING && region < 3) c *= 0.3;
+	ALBEDO = c * mix(0.58, 1.0, ao);
+	ROUGHNESS = rough;
+	SPECULAR = spec * ao;
+	BACKLIGHT = c * vec3(1.0, 0.45, 0.32) * light;
+	RIM = region < 3 ? 0.06 : 0.18;
+	RIM_TINT = 0.5;
+}
+)GLSL";
 
 CharLib &CharLib::get() {
 	static CharLib c;
@@ -29,26 +302,8 @@ void CharLib::shutdown() {
 	scene.unref();
 	mesh.unref();
 	shader.unref();
+	digits.unref();
 	ok = false;
-}
-
-static int region_for(const String &bone, const Vector3 &v) {
-	float ax = std::fabs(v.x);
-	if (bone.contains("head")) return (v.y > 1.71f || (v.y > 1.62f && v.z < -0.05f)) ? RG_HAIR : RG_SKIN;
-	if (bone.contains("neck")) return v.y < 1.47f ? RG_TRIM : RG_SKIN;
-	if (bone.contains("upper_arm")) {
-		if (ax > 0.37f) return RG_SKIN;
-		if (ax > 0.33f) return RG_TRIM;
-		return RG_SHIRT;
-	}
-	if (bone.contains("forearm")) return RG_SKIN;
-	if (bone.contains("hand") || bone.contains("f_") || bone.contains("thumb")) return RG_HANDS;
-	if (bone.contains("spine") || bone.contains("shoulder")) return RG_SHIRT;
-	if (bone.contains("hips")) return v.y > 0.97f ? RG_SHIRT : RG_SHORTS;
-	if (bone.contains("thigh")) return v.y > 0.63f ? RG_SHORTS : RG_SKIN;
-	if (bone.contains("shin")) return v.y < 0.47f ? RG_SOCKS : RG_SKIN;
-	if (bone.contains("foot") || bone.contains("toe")) return RG_BOOTS;
-	return RG_SHORTS;
 }
 
 bool CharLib::init() {
@@ -65,7 +320,6 @@ bool CharLib::init() {
 		return false;
 	}
 	Ref<Mesh> src = mi->get_mesh();
-	Ref<Skin> skin = mi->get_skin();
 	bone_thigh_r = sk->find_bone("DEF-thigh.R");
 	bone_shin_r = sk->find_bone("DEF-shin.R");
 	bone_thigh_l = sk->find_bone("DEF-thigh.L");
@@ -75,163 +329,36 @@ bool CharLib::init() {
 	bone_upper_arm_r = sk->find_bone("DEF-upper_arm.R");
 	bone_head = sk->find_bone("DEF-head");
 	if (bone_spine >= 0) spine_rest = sk->get_bone_global_rest(bone_spine);
-	// bind index -> bone name
-	std::vector<String> bind_names;
-	int nb = skin.is_valid() ? skin->get_bind_count() : sk->get_bone_count();
-	for (int b = 0; b < nb; b++) {
-		String n;
-		if (skin.is_valid()) {
-			n = skin->get_bind_name(b);
-			if (n.is_empty()) {
-				int bb = skin->get_bind_bone(b);
-				if (bb >= 0 && bb < sk->get_bone_count()) n = sk->get_bone_name(bb);
-			}
-		} else {
-			n = sk->get_bone_name(b);
-		}
-		bind_names.push_back(n);
-	}
 	Ref<ImporterMesh> im;
 	im.instantiate();
 	for (int s = 0; s < src->get_surface_count(); s++) {
 		Array arr = src->surface_get_arrays(s);
 		PackedVector3Array verts = arr[Mesh::ARRAY_VERTEX];
 		PackedInt32Array bones = arr[Mesh::ARRAY_BONES];
-		PackedFloat32Array weights = arr[Mesh::ARRAY_WEIGHTS];
 		int n = (int)verts.size();
 		int per = n > 0 ? (int)bones.size() / n : 4;
-		PackedColorArray colors;
-		colors.resize(n);
-		PackedVector2Array uv2;
-		uv2.resize(n);
+		PackedFloat32Array bind; // bind-pose position: the shader paints the kit and the face from it
+		bind.resize(n * 3);
+		float *bw = bind.ptrw();
+		const Vector3 *vr = verts.ptr();
 		for (int i = 0; i < n; i++) {
-			int best = 0;
-			float bw = -1.f;
-			for (int k = 0; k < per; k++) {
-				float w = weights.size() > i * per + k ? weights[i * per + k] : 0.f;
-				if (w > bw) {
-					bw = w;
-					best = bones[i * per + k];
-				}
-			}
-			String bn = best >= 0 && best < (int)bind_names.size() ? bind_names[best] : String();
-			Vector3 v = verts[i];
-			int rg = region_for(bn, v);
-			colors.set(i, Color((rg + 0.5f) / 8.f, clampf(v.z + 0.5f, 0.f, 1.f), 0.f, 1.f));
-			uv2.set(i, Vector2(v.x, v.y));
+			bw[i * 3] = vr[i].x;
+			bw[i * 3 + 1] = vr[i].y;
+			bw[i * 3 + 2] = vr[i].z;
 		}
-		arr[Mesh::ARRAY_COLOR] = colors;
-		arr[Mesh::ARRAY_TEX_UV2] = uv2;
-		uint64_t flags = per == 8 ? (uint64_t)Mesh::ARRAY_FLAG_USE_8_BONE_WEIGHTS : 0;
+		arr[Mesh::ARRAY_CUSTOM0] = bind;
+		uint64_t flags = (per == 8 ? (uint64_t)Mesh::ARRAY_FLAG_USE_8_BONE_WEIGHTS : 0) | ((uint64_t)Mesh::ARRAY_CUSTOM_RGB_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), Dictionary(), Ref<Material>(), String("s") + I(s), flags);
 	}
+	uint64_t t0 = Time::get_singleton()->get_ticks_msec();
 	im->generate_lods(60.f, 60.f, Array());
 	mesh = im->get_mesh();
+	if (OS::get_singleton()->has_feature("editor")) UtilityFunctions::print("player LODs ms ", (int64_t)(Time::get_singleton()->get_ticks_msec() - t0), " lods ", im->get_surface_lod_count(0));
 	inst->queue_free();
 	if (mesh.is_null()) return false;
 	shader.instantiate();
-	shader->set_code(R"(shader_type spatial;
-render_mode cull_back;
-uniform vec3 shirt : source_color = vec3(0.1, 0.3, 0.9);
-uniform vec3 shirt2 : source_color = vec3(1.0);
-uniform vec3 shorts : source_color = vec3(1.0);
-uniform vec3 socks : source_color = vec3(0.1, 0.3, 0.9);
-uniform vec3 boots : source_color = vec3(0.08);
-uniform vec3 skin : source_color = vec3(0.9, 0.75, 0.6);
-uniform vec3 hair : source_color = vec3(0.1, 0.08, 0.06);
-uniform vec3 gloves : source_color = vec3(0.9);
-uniform int pattern = 0;
-uniform bool keeper = false;
-uniform int hair_style = 0;
-uniform bool beard = false;
-float hash3(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
-varying flat int region;
-varying vec3 bp;
-void vertex() {
-	region = int(COLOR.r * 8.0);
-	bp = vec3(UV2.x, UV2.y, COLOR.g - 0.5);
-}
-void fragment() {
-	vec3 c = skin;
-	float rough = 0.72;
-	float spec = 0.35;
-	// ---- head: hair line, face details (painted from the bind pose)
-	bool head = (region == 4 || region == 5) && bp.y > 1.555;
-	if (head) {
-		float ax = abs(bp.x);
-		float front = smoothstep(0.02, 0.07, bp.z);
-		float top = 1.752 - 0.03 * smoothstep(0.03, 0.09, ax);           // forehead hairline, lower at the temples
-		float back = hair_style == 2 ? 1.585 : 1.63;                       // nape
-		float h = step(top, bp.y) * front + (1.0 - front) * step(mix(back, top, smoothstep(-0.06, 0.04, bp.z)), bp.y);
-		if (hair_style == 4) h = max(h, step(1.735, bp.y));
-		float n = hash3(floor(bp * 260.0));
-		vec3 hc = hair * (0.85 + 0.3 * n);
-		if (hair_style == 1) hc = mix(skin * 0.8, hair, 0.55);
-		c = skin;
-		if (hair_style != 3) c = mix(c, hc, h);
-		else c = mix(c, skin * 0.92, h);
-		if (front > 0.5 && bp.y < 1.75) {
-			vec2 f = vec2(ax, bp.y);
-			float eye = 1.0 - smoothstep(0.008, 0.012, length((f - vec2(0.036, 1.697)) * vec2(1.0, 1.7)));
-			float pupil = 1.0 - smoothstep(0.0035, 0.0055, length(f - vec2(0.036, 1.696)));
-			float brow = (1.0 - smoothstep(0.003, 0.006, abs(f.y - (1.719 + (f.x - 0.036) * 0.12)))) * step(0.016, f.x) * step(f.x, 0.058);
-			float nose = (1.0 - smoothstep(0.0, 0.012, abs(f.x - 0.008))) * smoothstep(1.645, 1.66, f.y) * (1.0 - smoothstep(1.67, 1.69, f.y));
-			float mouth = (1.0 - smoothstep(0.0025, 0.005, abs(f.y - 1.628 + f.x * f.x * 6.0))) * step(f.x, 0.024);
-			float socket = 1.0 - smoothstep(0.012, 0.03, length((f - vec2(0.036, 1.70)) * vec2(1.0, 1.4)));
-			c *= 1.0 - 0.12 * socket;
-			c *= 1.0 - 0.15 * nose;
-			c = mix(c, vec3(0.92, 0.9, 0.88), eye * 0.85);
-			c = mix(c, vec3(0.05, 0.04, 0.035), pupil);
-			c = mix(c, hair * 0.8, brow * 0.9);
-			c = mix(c, skin * vec3(0.62, 0.42, 0.4), mouth * 0.85);
-			if (beard) c = mix(c, hair * 0.9, (1.0 - smoothstep(1.62, 1.655, f.y)) * 0.75 * smoothstep(0.012, 0.03, length(f - vec2(0.0, 1.628)) + 0.02));
-		}
-		rough = 0.65;
-	}
-	if (head) {
-	} else if (region == 0) {
-		c = shirt;
-		float s = 0.0;
-		if (pattern == 1) s = step(0.5, fract(bp.x * 7.0 + 0.25));
-		else if (pattern == 2) s = step(0.5, fract(bp.y * 6.0));
-		else if (pattern == 3) s = step(abs(bp.x + (bp.y - 1.2) * 0.9), 0.07);
-		else if (pattern == 4) s = step(0.0, bp.x);
-		c = mix(c, shirt2, s);
-		// crest on the left chest + V collar
-		float crest = 1.0 - smoothstep(0.018, 0.024, length(vec2(bp.x - 0.08, bp.y - 1.33)));
-		c = mix(c, shirt2, crest * step(0.06, bp.z));
-		float vneck = step(0.02, bp.z) * (1.0 - smoothstep(0.004, 0.009, abs(abs(bp.x) - (1.47 - bp.y) * 0.5))) * step(1.415, bp.y) * step(abs(bp.x), 0.04);
-		c = mix(c, shirt2, vneck);
-		// sleeve cuffs
-		c = mix(c, shirt2, step(0.315, abs(bp.x)) * step(abs(bp.x), 0.335));
-		rough = 0.6;
-	} else if (region == 1) {
-		c = shorts;
-		float side = 1.0 - smoothstep(0.008, 0.014, abs(abs(bp.x) - 0.15));
-		c = mix(c, shirt, side * step(abs(bp.z), 0.05) * 0.9);
-		rough = 0.62;
-	} else if (region == 2) {
-		c = socks;
-		c = mix(c, shirt2, step(0.40, bp.y) * step(bp.y, 0.425));
-		rough = 0.8;
-	} else if (region == 3) {
-		c = boots;
-		float stripe = step(0.5, fract((bp.y + bp.z * 0.6) * 38.0)) * step(0.045, abs(bp.x - sign(bp.x) * 0.1)) * step(bp.y, 0.09) * step(0.03, bp.y);
-		c = mix(c, vec3(0.95), stripe * 0.8);
-		rough = 0.25;
-		spec = 0.6;
-	}
-	else if (region == 5) { c = hair; rough = 0.9; spec = 0.1; }
-	else if (region == 6) { c = shirt2; rough = 0.6; }
-	else if (region == 7) { c = keeper ? gloves : skin; }
-	// subtle fabric / skin grain so surfaces are not flat plastic
-	c *= 0.95 + 0.07 * hash3(floor(bp * 420.0));
-	ALBEDO = c;
-	ROUGHNESS = rough;
-	SPECULAR = spec;
-	RIM = 0.25;
-	RIM_TINT = 0.4;
-})");
+	shader->set_code(String::utf8(KIT_SHADER));
+	digits = ResourceLoader::get_singleton()->load("res://assets/characters/digits.png");;
 	ok = true;
 	return true;
 }
@@ -252,6 +379,13 @@ Ref<ShaderMaterial> CharLib::material(const KitColors &k) const {
 	m->set_shader_parameter("keeper", k.keeper);
 	m->set_shader_parameter("hair_style", k.hair_style);
 	m->set_shader_parameter("beard", k.beard);
+	m->set_shader_parameter("accent", k.accent);
+	m->set_shader_parameter("iris", k.iris);
+	m->set_shader_parameter("captain", k.captain);
+	m->set_shader_parameter("cap", k.cap);
+	m->set_shader_parameter("number", clampi(k.number, 0, 99));
+	m->set_shader_parameter("digits", digits);
+	m->set_shader_parameter("detail", GameData::get().eff_quality() >= 1 ? 1.0f : 0.0f);
 	return m;
 }
 
@@ -268,6 +402,14 @@ KitColors CharLib::team_kit(Color shirt, Color shorts, int seed) {
 	static const Color boots[4] = { Color(0.07f, 0.07f, 0.09f), Color(0.95f, 0.95f, 0.95f), Color(0.9f, 0.2f, 0.1f), Color(0.1f, 0.55f, 0.95f) };
 	k.boots = boots[r.irange(0, 3)];
 	return k;
+}
+
+void CharLib::ornament_kit(KitColors &k) {
+	k.pattern = 5;
+	k.shirt2 = k.shirt.get_luminance() > 0.72f ? Color(0.75f, 0.05f, 0.1f) : Color(0.94f, 0.94f, 0.94f);
+	k.accent = Color(0.0f, 0.36f, 0.15f);
+	if (k.shirt.g > k.shirt.r && k.shirt.g > k.shirt.b) k.accent = Color(0.72f, 0.05f, 0.1f);
+	k.boots = Color(0.80f, 0.80f, 0.78f);
 }
 
 Color CharLib::skin_tone(int i) {

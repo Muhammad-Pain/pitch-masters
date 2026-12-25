@@ -149,6 +149,7 @@ private:
 	void make_materials();
 	void spawn_players();
 	void make_ball();
+	void confetti();
 	void make_hud();
 
 	Vector3 to_world(int t, float fx, float fz) const { return Vector3(fx * HL * dir[t], 0, fz * HW * dir[t]); }

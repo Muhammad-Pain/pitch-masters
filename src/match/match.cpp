@@ -7,6 +7,7 @@
 #include "stadium.h"
 #include "charlib.h"
 
+#include <godot_cpp/classes/cpu_particles3d.hpp>
 #include <godot_cpp/classes/canvas_layer.hpp>
 #include <godot_cpp/classes/gradient.hpp>
 #include <godot_cpp/classes/gradient_texture2d.hpp>
@@ -138,6 +139,10 @@ void PMMatch::pick_colors() {
 
 void PMMatch::make_materials() {
 	for (int t = 0; t < 2; t++) kits[t] = CharLib::team_kit(team_colors[t], teams[t].shorts, (int)teams[t].name.hash());
+	// the player's own club wears the ornamental kit
+	const String own = GameData::get().team_name;
+	for (int t = 0; t < 2; t++)
+		if (teams[t].name == own) CharLib::ornament_kit(kits[t]);
 	shadow_mat.instantiate();
 	Ref<Gradient> gr;
 	gr.instantiate();
@@ -195,6 +200,10 @@ void PMMatch::spawn_players() {
 			km.hair = CharLib::hair_tone(r.irange(0, 4));
 			km.hair_style = r.irange(0, 4);
 			km.beard = r.irange(0, 9) < 3;
+			km.captain = i == 5;
+			km.cap = km.captain && teams[t].name == GameData::get().team_name; // the captain of the player's club wears a tubeteika
+			km.iris = r.irange(0, 9) < 7 ? Color(0.17f, 0.09f, 0.04f) : (r.irange(0, 1) ? Color(0.13f, 0.24f, 0.32f) : Color(0.18f, 0.22f, 0.10f));
+			if (km.keeper) km.pattern = 0;
 			f->setup(this, km, mp.c.num, shadow_mat);
 			f->tag->set_text(I(mp.c.num) + " " + kit::short_name(mp.c.name));
 			players.push_back(f);
@@ -208,8 +217,8 @@ void PMMatch::make_ball() {
 	sm.instantiate();
 	sm->set_radius(BR);
 	sm->set_height(BR * 2);
-	sm->set_radial_segments(16);
-	sm->set_rings(8);
+	sm->set_radial_segments(32);
+	sm->set_rings(16);
 	ball_node = memnew(MeshInstance3D);
 	ball_node->set_mesh(sm);
 	Ref<Shader> sh;
@@ -219,18 +228,38 @@ varying vec3 lp;
 void vertex() { lp = VERTEX; }
 void fragment() {
 	vec3 n = normalize(lp);
-	float a = atan(n.z, n.x);
-	float b = acos(clamp(n.y, -1.0, 1.0));
-	float c = step(0.5, fract(a * 0.95));
-	float d = step(0.5, fract(b * 1.9));
-	float k = abs(c - d);
-	ALBEDO = mix(vec3(0.97), vec3(0.08, 0.09, 0.12), k * 0.9);
-	ROUGHNESS = 0.45;
+	// 12 star panels on the icosahedron axes (red / green), thermo-bonded seams between them
+	const float g = 0.850651, k = 0.525731;
+	vec3 ax[6] = { vec3(k, g, 0.0), vec3(-k, g, 0.0), vec3(0.0, k, g), vec3(0.0, -k, g), vec3(g, 0.0, k), vec3(g, 0.0, -k) };
+	float b1 = -1.0, b2 = -1.0;
+	int id = 0;
+	float sg = 1.0;
+	for (int i = 0; i < 6; i++) {
+		float d = dot(n, ax[i]);
+		float a = abs(d);
+		if (a > b1) { b2 = b1; b1 = a; id = i; sg = sign(d); }
+		else if (a > b2) b2 = a;
+	}
+	float w = max(fwidth(b1), 0.004);
+	vec3 c = vec3(0.93, 0.94, 0.95);
+	float star = b1;
+	vec3 pc = (id % 2 == 0) == (sg > 0.0) ? vec3(0.62, 0.015, 0.03) : vec3(0.0, 0.24, 0.085);
+	float ring = smoothstep(0.935 - w, 0.935 + w, star);
+	float core = smoothstep(0.968 - w, 0.968 + w, star);
+	c = mix(c, pc, ring);
+	c = mix(c, vec3(0.93), core * (1.0 - smoothstep(0.984 - w, 0.984 + w, star)));
+	float seam = 1.0 - smoothstep(0.010, 0.010 + w * 1.5, b1 - b2);
+	c = mix(c, vec3(0.30, 0.32, 0.35), seam * 0.65);
+	ALBEDO = c;
+	ROUGHNESS = 0.38;
+	SPECULAR = 0.5;
+	RIM = 0.2;
 })");
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(sh);
 	ball_node->set_material_override(mat);
+	ball_node->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
 	ball_node->set_scale(Vector3(1.35f, 1.35f, 1.35f));
 	add_child(ball_node);
 	ball_shadow = memnew(MeshInstance3D);
@@ -583,6 +612,7 @@ void PMMatch::_process(double d) {
 	if (is_client) {
 		client_render(delta);
 	} else {
+		Footballer::look_at = ball_pos;
 		for (auto *p : players) p->animate(delta, Vector2(p->vel.x, p->vel.z).length());
 		ball_visual(delta);
 		update_markers(ctrl, autoplay);
@@ -653,6 +683,7 @@ void PMMatch::replay_render(float delta) {
 		p->facing = Math::lerp_angle(fa.pf[i], fb.pf[i], k);
 		if (fa.kick[i] && p->kick_anim <= 0.f) p->kick_anim = 0.3f;
 		float sp = (p->pos - prev).length() / std::max(delta * 0.6f, 0.001f);
+		Footballer::look_at = ball_node->get_position();
 		p->animate(delta * 0.6f, std::min(sp, 9.f));
 	}
 	Vector3 b = fa.ball.lerp(fb.ball, k);
@@ -690,7 +721,7 @@ void PMMatch::update_markers(const int *c, const bool *a) {
 void PMMatch::update_camera(float delta) {
 	Vector3 b = ball_pos;
 	bool close = GameData::get().settings.camera == 1;
-	float dz = close ? 27.f : 35.f, h = close ? 10.5f : 13.5f;
+	float dz = close ? 25.f : 32.f, h = close ? 9.6f : 12.6f;
 	float lim = HL - (close ? 12.f : 18.f);
 	float side = view_side();
 	// look a little ahead of the ball in the direction of play
@@ -702,6 +733,44 @@ void PMMatch::update_camera(float delta) {
 	cam->set_fov(base_fov - 7.f * clampf(-depth / 30.f, 0.f, 1.f) + 3.f * clampf(depth / 30.f, 0.f, 1.f));
 	cam->set_position(Vector3(cam_look.x, h, side * dz + cam_look.z * 0.3f));
 	cam->look_at(cam_look, Vector3(0, 1, 0));
+}
+
+// paper confetti from the roof after a goal
+void PMMatch::confetti() {
+	if (sim) return;
+	static const Color cols[3] = { Color(0.85f, 0.05f, 0.1f), Color(0.95f, 0.95f, 0.95f), Color(0.0f, 0.5f, 0.2f) };
+	for (int i = 0; i < 3; i++) {
+		CPUParticles3D *cp = memnew(CPUParticles3D);
+		Ref<QuadMesh> q;
+		q.instantiate();
+		q->set_size(Vector2(0.13f, 0.08f));
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_albedo(cols[i]);
+		m->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		q->set_material(m);
+		cp->set_mesh(q);
+		cp->set_amount(GameData::get().eff_quality() >= 2 ? 260 : 110);
+		cp->set_lifetime(6.0);
+		cp->set_one_shot(true);
+		cp->set_explosiveness_ratio(0.55f);
+		cp->set_emission_shape(CPUParticles3D::EMISSION_SHAPE_BOX);
+		cp->set_emission_box_extents(Vector3(24, 3, 26));
+		cp->set_direction(Vector3(0, -1, 0));
+		cp->set_spread(60.f);
+		cp->set_gravity(Vector3(0.4f, -1.6f, 0));
+		cp->set_param_min(CPUParticles3D::PARAM_INITIAL_LINEAR_VELOCITY, 0.5f);
+		cp->set_param_max(CPUParticles3D::PARAM_INITIAL_LINEAR_VELOCITY, 2.5f);
+		cp->set_param_min(CPUParticles3D::PARAM_ANGLE, -180.f);
+		cp->set_param_max(CPUParticles3D::PARAM_ANGLE, 180.f);
+		cp->set_param_min(CPUParticles3D::PARAM_ANGULAR_VELOCITY, -260.f);
+		cp->set_param_max(CPUParticles3D::PARAM_ANGULAR_VELOCITY, 260.f);
+		add_child(cp);
+		cp->set_position(Vector3(clampf(ball_pos.x, -30.f, 30.f), 9.f, -6.f));
+		cp->set_emitting(true);
+		cp->connect("finished", Callable(cp, "queue_free"));
+	}
 }
 
 void PMMatch::ball_visual(float delta) {
@@ -1526,8 +1595,15 @@ void PMMatch::move_players(float delta) {
 			desired *= 0.9f;
 			if (state != PLAY) desired = Vector3();
 		}
-		float acc = desired.length() > p->vel.length() ? 20.f : 26.f;
-		p->vel = p->vel.move_toward(desired, acc * delta);
+		// momentum: quick first steps, slower build-up near top speed, a wide arc when turning at a sprint
+		float sp0 = p->vel.length(), agil = 0.85f + p->data.dri / 330.f;
+		float acc = desired.length() > sp0 ? lerpf(24.f, 11.f, clampf(sp0 / std::max(ms, 1.f), 0.f, 1.f)) : 20.f;
+		if (sp0 > 1.f && desired.length() > 1.f) {
+			float turn = 1.f - p->vel.normalized().dot(desired.normalized()); // 0 straight .. 2 back
+			acc = std::max(acc, 17.f + 9.f * std::min(turn, 1.f));
+		}
+		if (hm) acc *= 1.2f; // the controlled player answers the stick faster
+		p->vel = p->vel.move_toward(desired, acc * agil * delta);
 		p->pos += p->vel * delta;
 		float spn = Vector2(p->vel.x, p->vel.z).length();
 		if (state == PLAY) {
@@ -1572,7 +1648,7 @@ void PMMatch::move_players(float delta) {
 			Vector3 tb = ball_pos - p->pos;
 			tf = std::atan2(tb.z, tb.x);
 		}
-		p->facing = Math::lerp_angle(p->facing, tf, std::min(1.f, delta * (p == holder ? 14.f : 8.f)));
+		p->facing = Math::lerp_angle(p->facing, tf, std::min(1.f, delta * (p == holder ? 13.f : (is_human_ctrl(p) ? 11.f : 7.5f))));
 	}
 }
 
@@ -1742,6 +1818,7 @@ void PMMatch::pickup() {
 	Footballer *best = nullptr;
 	float bestd = 99.f;
 	float sp = ball_vel.length();
+	if (sp < 4.f) tried.clear(); // a slow ball can always be collected, even after a missed touch
 	for (auto *p : players) {
 		if (p->kick_cd > 0.f || p->stun > 0.f || p->rid == R_GK) continue;
 		float d = fdist(p->pos, ball_pos);
@@ -1841,6 +1918,7 @@ void PMMatch::goal_scored(int st) {
 		scorer->st.goals++;
 		if (assist_cand && assist_cand->team == st && assist_cand != scorer) assist_cand->st.assists++;
 		float zs = scorer->pos.z >= 0 ? 1.f : -1.f;
+		confetti();
 		celebrate_spot = Vector3(clampf(scorer->pos.x, -HL + 6, HL - 6) - dir[st] * 2.f, 0, clampf(scorer->pos.z + zs * 9.f, -HW + 3, HW - 3));
 	}
 	String nm = scorer ? scorer->data.name : S("Автогол");
@@ -2062,6 +2140,7 @@ void PMMatch::client_render(float delta) {
 		p->pos = p->pos.lerp(p->target, k);
 		float sp = (p->pos - prev).length() / std::max(delta, 0.001f);
 		p->facing = Math::lerp_angle(p->facing, p->net_facing, k);
+		Footballer::look_at = ball_node->get_position();
 		p->animate(delta, sp);
 	}
 	ball_pos = ball_pos.lerp(client_ball, 1.f - std::exp(-25.f * delta));

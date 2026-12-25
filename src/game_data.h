@@ -140,7 +140,7 @@ public:
 	static GameData &get();
 
 	int coins = 3000, next_id = 1, packs_opened = 0;
-	String team_name, team_short, shirt = "#1d4ed8", shorts = "#ffffff";
+	String team_name, team_short, shirt = "#c4161c", shorts = "#ffffff";
 	std::vector<Card> cards;
 	Squad squad;
 	Settings settings;

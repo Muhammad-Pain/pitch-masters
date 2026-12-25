@@ -338,7 +338,7 @@ void GameData::from_dict(const Dictionary &d) {
 	packs_opened = di(d, "packs_opened", 0, 0, 1 << 30);
 	team_name = ds(d, "team_name", S("Мой клуб"), 20);
 	team_short = ds(d, "team_short", S("МОЙ"), 4);
-	shirt = ds(d, "shirt", "#1d4ed8", 9);
+	shirt = ds(d, "shirt", "#c4161c", 9);
 	shorts = ds(d, "shorts", "#ffffff", 9);
 	cards.clear();
 	Array cs = d.get("cards", Array());
@@ -453,7 +453,7 @@ void GameData::new_game() {
 	packs_opened = 0;
 	team_name = S("Мой клуб");
 	team_short = S("МОЙ");
-	shirt = "#1d4ed8";
+	shirt = "#c4161c";
 	shorts = "#ffffff";
 	cards.clear();
 	squad = Squad();

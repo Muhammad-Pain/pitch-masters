@@ -2,7 +2,6 @@
 #include "../game_data.h"
 
 #include <godot_cpp/classes/base_material3d.hpp>
-#include <godot_cpp/classes/bone_attachment3d.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/capsule_mesh.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
@@ -13,6 +12,8 @@
 using namespace godot;
 
 namespace pm {
+
+Vector3 Footballer::look_at;
 
 float PlayerStats::rating() const {
 	float r = 6.0f + goals * 1.2f + assists * 0.8f + shots * 0.12f + saves * 0.45f + tackles * 0.25f;
@@ -47,7 +48,9 @@ void Footballer::setup(Node3D *parent, const KitColors &kit, int number, const R
 		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(model->find_child("Mannequin", true, false));
 		if (mi) {
 			mi->set_mesh(lib.mesh);
-			mi->set_material_override(lib.material(kit));
+			KitColors k2 = kit;
+			k2.number = number;
+			mi->set_material_override(lib.material(k2));
 			mi->set_cast_shadows_setting(GameData::get().eff_quality() >= 1 ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		}
 		if (anim) {
@@ -55,23 +58,6 @@ void Footballer::setup(Node3D *parent, const KitColors &kit, int number, const R
 			anim->play("Idle");
 			cur_anim = "Idle";
 			anim->seek(rng().randf() * 2.0, true);
-		}
-		if (skel && lib.bone_spine >= 0) {
-			BoneAttachment3D *ba = memnew(BoneAttachment3D);
-			skel->add_child(ba);
-			ba->set_bone_idx(lib.bone_spine);
-			Label3D *num = memnew(Label3D);
-			num->set_text(I(number));
-			num->set_font_size(64);
-			num->set_pixel_size(0.0042f);
-			num->set_outline_size(10);
-			num->set_modulate(kit.shirt2);
-			num->set_outline_modulate(kit.shirt.darkened(0.5f));
-			// place on the back in rest pose, expressed in the bone's local space
-			Transform3D want(Basis(Vector3(0, 1, 0), (float)Math_PI), Vector3(0, 1.30f, -0.155f));
-			num->set_transform(lib.spine_rest.affine_inverse() * want);
-			num->set_draw_flag(Label3D::FLAG_DOUBLE_SIDED, false);
-			ba->add_child(num);
 		}
 	} else {
 		simple = true;
@@ -181,8 +167,17 @@ void Footballer::animate(float delta, float speed) {
 		scale = 1.f;
 	}
 	if (want != cur_anim) {
-		anim->play(want, 0.22);
+		// gaits share the same stride: carry the phase over so the feet do not jump
+		auto gait = [](const String &a) { return a == "Walk" || a == "Jog_Fwd" || a == "Sprint"; };
+		float ph = -1.f;
+		if (gait(want) && gait(cur_anim)) {
+			double len = anim->get_current_animation_length();
+			if (len > 0.01) ph = (float)std::fmod(anim->get_current_animation_position() / len, 1.0);
+		}
+		float bl = want == "Idle" ? 0.28f : (dive_anim > 0.f || slide_anim > 0.f ? 0.1f : 0.2f);
+		anim->play(want, bl);
 		cur_anim = want;
+		if (ph >= 0.f) anim->seek(ph * anim->get_current_animation_length(), false);
 	}
 	anim->set_speed_scale(scale);
 	anim->advance(delta);
@@ -210,24 +205,51 @@ void Footballer::animate(float delta, float speed) {
 		rotate_bone_world(lib.bone_shin_r, side, kn);
 		rotate_bone_world(lib.bone_upper_arm_l, Vector3(0, 0, 1), -0.5f * std::sin(k * (float)Math_PI));
 	}
-	Vector3 mr;
+	CharLib &cl = CharLib::get();
+	// body language: lean into turns and into acceleration, eyes and head follow the ball
+	Vector3 av = (vel - prev_vel) / std::max(delta, 0.001f);
+	prev_vel = vel;
+	Vector3 fw = forward(), rt(-fw.z, 0.f, fw.x);
+	float k = std::min(1.f, delta * 7.f), run = clampf(speed / 5.f, 0.f, 1.f);
+	lean_f = lerpf(lean_f, clampf(av.dot(fw) * 0.016f, -0.22f, 0.20f) + 0.05f * run, k);
+	lean_s = lerpf(lean_s, clampf(av.dot(rt) * 0.018f, -0.30f, 0.30f) * run, k);
+	bool upright = slide_anim <= 0.f && dive_anim <= 0.f && action_t <= 0.f;
+	if (upright) {
+		Vector3 tb = look_at - pos;
+		float d = Vector2(tb.x, tb.z).length();
+		if (d > 0.4f) {
+			float yaw = std::atan2(-tb.dot(rt), tb.dot(fw)); // + = to the left
+			if (std::fabs(yaw) > 2.2f) yaw = 0.f;
+			head_yaw = lerpf(head_yaw, clampf(yaw, -1.05f, 1.05f), std::min(1.f, delta * 6.f));
+			head_pitch = lerpf(head_pitch, d < 3.f ? 0.20f : 0.04f, std::min(1.f, delta * 5.f));
+			rotate_bone_world(cl.bone_spine, Vector3(0, 1, 0), head_yaw * 0.22f);
+			rotate_bone_world(cl.bone_head, Vector3(0, 1, 0), head_yaw * 0.60f);
+			rotate_bone_world(cl.bone_head, Vector3(std::cos(head_yaw), 0, -std::sin(head_yaw)), head_pitch);
+		}
+	}
+	// node space: +X forward, +Z right
+	float roll = upright ? lean_s : 0.f, pitch = upright ? -lean_f : 0.f;
 	Vector3 mp;
 	if (dive_anim > 0.f) {
 		dive_anim -= delta;
 		float d = std::sin(clampf(1.f - dive_anim / 0.8f, 0.f, 1.f) * (float)Math_PI * 0.5f);
-		mr.x = dive_side * 1.3f * d;
+		roll = dive_side * 1.35f * d;
 		mp.y = 0.3f * d;
+		// both arms reach for the ball
+		for (int b : { cl.bone_upper_arm_l, cl.bone_upper_arm_r }) rotate_bone_world(b, Vector3(1, 0, 0), -1.9f * d);
 	}
 	if (slide_anim > 0.f) {
 		slide_anim -= delta;
 		// 0.9 s: drop into the slide, glide, get up
 		float t = 0.9f - slide_anim;
 		float d = t < 0.12f ? t / 0.12f : (t < 0.55f ? 1.f : clampf(1.f - (t - 0.55f) / 0.35f, 0.f, 1.f));
-		mp.y = -0.5f * d;
-		mr.z = -0.32f * d; // lean back with legs forward
+		mp.y = -0.42f * d;
+		pitch = 0.45f * d; // lean back, right leg leads
+		rotate_bone_world(cl.bone_shin_r, side, -1.25f * d);
+		rotate_bone_world(cl.bone_thigh_r, side, 0.25f * d);
 	}
 	model->set_position(mp);
-	model->set_rotation(Vector3(mr.x, (float)Math_PI * 0.5f, mr.z));
+	model->set_basis(Basis(Vector3(1, 0, 0), roll) * Basis(Vector3(0, 0, 1), pitch) * Basis(Vector3(0, 1, 0), (float)Math_PI * 0.5f));
 }
 
 // ------------------------------------------------------------------ capsule fallback

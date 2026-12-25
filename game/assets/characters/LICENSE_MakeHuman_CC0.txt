@@ -1,0 +1,3 @@
+player.gltf: body derived from the MakeHuman base mesh, targets and weights (makehumancommunity.org), CC0 1.0.
+Rig and animations: Quaternius Universal Animation Library, CC0 1.0 (see LICENSE_Quaternius_CC0.txt).
+Kit, hair, cap and textures: generated for Pitch Masters by tools/build_player.py.
