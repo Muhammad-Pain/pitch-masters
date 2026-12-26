@@ -25,6 +25,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/core/class_db.hpp>
 
@@ -154,6 +155,7 @@ void PMApp::_ready() {
 	get_viewport()->set_embedding_subwindows(true);
 	if (GameData::desktop_ui()) {
 		apply_window(true);
+		get_tree()->create_timer(0.3)->connect("timeout", Fn(this, [] { PMApp::apply_window(true); })); // macOS may clamp the first size
 		get_viewport()->connect("size_changed", Fn(this, [] { PMApp::apply_quality(); }));
 	}
 	apply_quality();
@@ -181,9 +183,11 @@ void PMApp::apply_window(bool first) {
 	Vector2i sz(area.size.x * 9 / 10, area.size.y * 9 / 10);
 	if (sz.x * 9 > sz.y * 16) sz.x = sz.y * 16 / 9;
 	else sz.y = sz.x * 9 / 16;
-	ds->window_set_min_size(Vector2i(sz.x / 3, sz.y / 3));
-	ds->window_set_size(sz);
-	ds->window_set_position(area.position + (area.size - sz) / 2);
+	// through the Window node: it re-applies its own size after start and would undo a DisplayServer call
+	Window *w = singleton->get_window();
+	w->set_min_size(Vector2i(sz.x / 3, sz.y / 3));
+	w->set_size(sz);
+	w->set_position(area.position + (area.size - sz) / 2);
 }
 
 void PMApp::_unhandled_key_input(const Ref<InputEvent> &e) {

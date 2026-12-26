@@ -37,6 +37,8 @@ func _ready() -> void:
 	add_child(app)
 	RenderingServer.render_loop_enabled = not soft
 	for i in 20: await get_tree().process_frame
+	await get_tree().create_timer(0.8).timeout
+	print("usable ", DisplayServer.screen_get_usable_rect(), " pos ", DisplayServer.window_get_position())
 	print("window after start ", DisplayServer.window_get_size(), " 3d scale ", get_viewport().scaling_3d_scale)
 	await tap(KEY_ENTER)
 	for i in 40: await get_tree().process_frame
