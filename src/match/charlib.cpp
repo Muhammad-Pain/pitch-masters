@@ -1,5 +1,6 @@
 #include "charlib.h"
 #include "../game_data.h"
+#include "stadium.h"
 
 #include <godot_cpp/classes/importer_mesh.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -43,6 +44,7 @@ uniform int hair_style = 0;
 uniform bool beard = false;
 uniform int number = 10;
 uniform float detail = 1.0;
+uniform float wet = 0.0;
 uniform sampler2D tex_fabric : filter_linear_mipmap, repeat_enable;
 uniform sampler2D tex_creases : filter_linear_mipmap, repeat_enable;
 uniform sampler2D tex_skin : filter_linear_mipmap, repeat_enable;
@@ -359,6 +361,12 @@ void fragment() {
 	BACKLIGHT = c * vec3(1.0, 0.45, 0.32) * light;
 	RIM = region < 3 ? 0.06 : 0.18;
 	RIM_TINT = 0.5;
+#if CURRENT_RENDERER == RENDERER_FORWARD_PLUS
+	// light spreads under the skin; the rim is left to the four floodlight banks
+	SSS_STRENGTH = light * 2.2;
+	RIM *= 0.5;
+	ROUGHNESS = mix(rough, rough * 0.62, wet);
+#endif
 }
 )GLSL";
 
@@ -457,6 +465,7 @@ Ref<ShaderMaterial> CharLib::material(const KitColors &k) const {
 	m->set_shader_parameter("number", clampi(k.number, 0, 99));
 	m->set_shader_parameter("digits", digits);
 	for (int i = 0; i < 6; i++) m->set_shader_parameter(String("tex_") + TEX_NAMES[i], detail_tex[i]);
+	m->set_shader_parameter("wet", stadium::is_raining() ? 1.0f : 0.0f);
 	m->set_shader_parameter("detail", GameData::get().eff_quality() >= 1 ? 1.0f : 0.0f);
 	return m;
 }

@@ -17,6 +17,10 @@
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/shader.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/camera_attributes_practical.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -42,6 +46,10 @@ void PMMatch::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("force_fulltime"), &PMMatch::force_fulltime);
 	ClassDB::bind_method(D_METHOD("debug_goal", "t"), &PMMatch::debug_goal);
 	ClassDB::bind_method(D_METHOD("get_holder"), &PMMatch::get_holder);
+	ClassDB::bind_method(D_METHOD("debug_place", "gid", "pos"), &PMMatch::debug_place);
+	ClassDB::bind_method(D_METHOD("debug_action", "name", "value"), &PMMatch::debug_action);
+	ClassDB::bind_method(D_METHOD("in_intro"), &PMMatch::in_intro);
+	ClassDB::bind_method(D_METHOD("force_halftime"), &PMMatch::force_halftime);
 	ClassDB::bind_method(D_METHOD("debug_ball", "pos", "vel"), &PMMatch::debug_ball);
 	ClassDB::bind_method(D_METHOD("debug_give", "gid"), &PMMatch::debug_give);
 	ClassDB::bind_method(D_METHOD("toggle_auto"), &PMMatch::toggle_auto);
@@ -101,6 +109,12 @@ void PMMatch::_ready() {
 	dbg["tackles"] = 0;
 	dbg["outs"] = 0;
 	pick_colors();
+	{
+		int w = g.settings.weather;
+		rainy = !sim && (w == 1 || (w == 2 && params.has("intro") && randf() < 0.3f));
+		if (params.has("rain")) rainy = (bool)params["rain"];
+		stadium::set_rain(rainy);
+	}
 	stadium::build(this, g.board_texts(), team_colors[0], team_colors[1]);
 	make_materials();
 	spawn_players();
@@ -128,7 +142,8 @@ void PMMatch::_ready() {
 	replay_enabled = !sim && g.settings.replays;
 	frames.resize(240);
 	do_kickoff(0);
-	if (net_role != "client") PMSfx::p("whistle");
+	if (g.settings.intro && (bool)params.get("intro", false) && mode != "pvp" && !sim) intro_t = intro_len = 6.5f;
+	else if (net_role != "client") PMSfx::p("whistle");
 }
 
 void PMMatch::pick_colors() {
@@ -274,7 +289,8 @@ void fragment() {
 	mat->set_shader_parameter("grain", Ref<Texture2D>(ResourceLoader::get_singleton()->load("res://assets/tex/leather.png")));
 	ball_node->set_material_override(mat);
 	ball_node->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
-	ball_node->set_scale(Vector3(1.35f, 1.35f, 1.35f));
+	float bs = GameData::rd() ? 1.0f : 1.35f; // phones need a bigger ball to see it
+	ball_node->set_scale(Vector3(bs, bs, bs));
 	add_child(ball_node);
 	ball_shadow = memnew(MeshInstance3D);
 	Ref<QuadMesh> q;
@@ -284,6 +300,7 @@ void fragment() {
 	ball_shadow->set_material_override(shadow_mat);
 	ball_shadow->set_rotation_degrees(Vector3(-90, 0, 0));
 	add_child(ball_shadow);
+	if (GameData::rd()) ball_shadow->set_visible(false); // real shadows from four sides
 }
 
 void PMMatch::make_hud() {
@@ -406,6 +423,8 @@ void PMMatch::step(float delta) {
 		p->stun -= delta;
 		p->kick_cd -= delta;
 		p->protect -= delta;
+		p->feint_cd -= delta;
+		p->feint_t -= delta;
 	}
 	switch (state) {
 		case KICKOFF:
@@ -432,7 +451,7 @@ void PMMatch::step(float delta) {
 			setpiece_step();
 			break;
 		case HALF:
-			if (state_t > 3.f) {
+			if (state_t > 5.f) {
 				half = 2;
 				clock = 0.f;
 				do_kickoff(1 - first_kickoff);
@@ -585,6 +604,15 @@ void PMMatch::_physics_process(double d) {
 		return;
 	}
 	if (paused || finished) return;
+	if (intro_t > 0.f) {
+		intro_t -= delta;
+		if (intro_t <= 0.f) {
+			cam_look = Vector3();
+			set_dof(0.f);
+			PMSfx::p("whistle");
+		}
+		return;
+	}
 	step(delta);
 	if (is_host) {
 		snap_timer += delta;
@@ -602,6 +630,7 @@ void PMMatch::_process(double d) {
 		replay_done = false;
 	}
 	prev_state = state;
+	stadium::follow(this);
 	// crowd reacts: jumps on goals, livelier near the boxes; big screen shows the score
 	{
 		float target = state == GOAL ? 1.f : (std::fabs(ball_pos.x) > HL - 18.f ? 0.25f : 0.f);
@@ -628,11 +657,26 @@ void PMMatch::_process(double d) {
 		client_render(delta);
 	} else {
 		Footballer::look_at = ball_pos;
-		for (auto *p : players) p->animate(delta, Vector2(p->vel.x, p->vel.z).length());
+		// above 60 frames per second positions are drawn between two simulation steps
+		float back = 0.f;
+		int fps = GameData::get().settings.fps;
+		if ((fps == 0 || fps > 60) && !paused && !finished) back = (1.f - (float)Engine::get_singleton()->get_physics_interpolation_fraction()) / 60.f;
+		for (auto *p : players) {
+			Vector3 keep = p->pos;
+			p->pos -= p->vel * back;
+			p->animate(delta, Vector2(p->vel.x, p->vel.z).length());
+			p->pos = keep;
+		}
+		Vector3 bk = ball_pos;
+		ball_pos -= ball_vel * back;
+		ball_pos.y = std::max(ball_pos.y, bk.y > BR ? BR : bk.y);
 		ball_visual(delta);
-		update_markers(ctrl, autoplay);
+		ball_pos = bk;
+		static const int nobody[2] = { -1, -1 };
+		update_markers(intro_t > 0.f ? nobody : ctrl, autoplay);
 	}
-	update_camera(delta);
+	if (intro_t > 0.f) intro_camera(delta);
+	else update_camera(delta);
 }
 
 void PMMatch::record_frame() {
@@ -663,6 +707,7 @@ void PMMatch::start_replay() {
 	replay = true;
 	replay_t = 0.f;
 	replay_len = replay_frames / 30.f;
+	replay_cut = 0;
 	for (auto *p : players) {
 		p->set_marker(false, Ref<Material>());
 		p->tag->set_visible(false);
@@ -676,6 +721,7 @@ void PMMatch::skip_replay() {
 	replay = false;
 	replay_done = true;
 	replay_skipped = true;
+	set_dof(0.f);
 }
 
 void PMMatch::replay_render(float delta) {
@@ -683,6 +729,7 @@ void PMMatch::replay_render(float delta) {
 	if (replay_t >= replay_len) {
 		replay = false;
 		replay_done = true;
+		set_dof(0.f);
 		return;
 	}
 	int n = (int)frames.size();
@@ -711,10 +758,19 @@ void PMMatch::replay_render(float delta) {
 	float gx = HL * dir[goal_team];
 	float side = view_side();
 	cam_look = cam_look.lerp(b, 1.f - std::exp(-4.f * delta));
-	Vector3 want(gx - dir[goal_team] * 13.f, 3.4f, side * 13.f + b.z * 0.4f);
+	// first the move from the side at grass level, then the finish from behind the net
+	bool behind = replay_t > replay_len * 0.62f;
+	Vector3 want(gx - dir[goal_team] * 13.f, GameData::rd() ? 2.2f : 3.4f, side * 13.f + b.z * 0.4f);
+	if (behind) want = Vector3(gx + dir[goal_team] * 5.2f, 2.9f, side * 3.4f);
+	if (behind && replay_cut == 0) {
+		replay_cut = 1;
+		cam->set_position(want);
+		cam_look = b;
+	}
 	cam->set_position(cam->get_position().lerp(want, 1.f - std::exp(-2.5f * delta)));
-	cam->set_fov(34.f);
+	cam->set_fov(behind ? 50.f : 34.f);
 	cam->look_at(cam_look + Vector3(0, 0.6f, 0), Vector3(0, 1, 0));
+	set_dof(cam->get_position().distance_to(cam_look));
 }
 
 void PMMatch::update_markers(const int *c, const bool *a) {
@@ -754,6 +810,57 @@ void PMMatch::update_camera(float delta) {
 	float pitch = std::atan2(h, dz);
 	cam->set_near(cz > 41.5f ? std::max(0.5f, (cz - 41.f) * std::cos(pitch) + h * std::sin(pitch)) : 0.5f);
 	cam->look_at(cam_look, Vector3(0, 1, 0));
+}
+
+// flight before the kick-off: over the stand, along the players, then up to the TV position
+void PMMatch::intro_camera(float delta) {
+	float t = intro_len - intro_t, side = view_side();
+	auto ease = [](float k) { k = clampf(k, 0.f, 1.f); return k * k * (3.f - 2.f * k); };
+	cam->set_near(0.3f);
+	if (t < 2.6f) {
+		float k = ease(t / 2.6f);
+		cam->set_fov(58.f);
+		cam->set_position(Vector3(-34.f + 20.f * k, 25.f - 9.f * k, side * (30.f - 8.f * k)));
+		cam->look_at(Vector3(14.f - 10.f * k, 4.f - 3.f * k, -side * 16.f), Vector3(0, 1, 0));
+	} else {
+		// close to the captain of your team, moving past him
+		int me = local_team;
+		Footballer *cap = squads[me][std::min((int)squads[me].size() - 1, 9)];
+		float k = (t - 2.6f) / (intro_len - 2.6f);
+		Vector3 f = cap->forward(), r(-f.z, 0, f.x);
+		if (r.z * side < 0) r = -r;
+		Vector3 p = cap->pos + f * (3.4f - 0.7f * k) + r * (1.9f - 1.5f * k);
+		cam->set_fov(34.f);
+		cam->set_position(p + Vector3(0, 1.35f, 0));
+		cam->look_at(cap->pos + Vector3(0, 1.28f, 0), Vector3(0, 1, 0));
+		set_dof(3.2f);
+	}
+}
+
+void PMMatch::set_dof(float focus) {
+	if (!GameData::get().gfx_fx()) return;
+	Ref<CameraAttributesPractical> a = cam->get_attributes();
+	if (focus <= 0.f) {
+		if (a.is_valid()) a->set_dof_blur_far_enabled(false);
+		return;
+	}
+	if (a.is_null()) {
+		a.instantiate();
+		cam->set_attributes(a);
+	}
+	a->set_dof_blur_far_enabled(true);
+	a->set_dof_blur_far_distance(focus + 3.f);
+	a->set_dof_blur_far_transition(focus * 0.9f + 4.f);
+	a->set_dof_blur_amount(0.035f);
+	RenderingServer::get_singleton()->camera_attributes_set_dof_blur_bokeh_shape(RenderingServer::DOF_BOKEH_CIRCLE);
+	RenderingServer::get_singleton()->camera_attributes_set_dof_blur_quality(RenderingServer::DOF_BLUR_QUALITY_HIGH, false);
+}
+
+void PMMatch::rumble(float weak, float strong, float t) {
+	if (sim || !GameData::get().settings.vibrate) return;
+	Input *in = Input::get_singleton();
+	TypedArray<int> pads = in->get_connected_joypads();
+	for (int i = 0; i < pads.size(); i++) in->start_joy_vibration(pads[i], weak, strong, t);
 }
 
 // paper confetti from the roof after a goal
@@ -924,6 +1031,18 @@ void PMMatch::human_action(int t, const String &action, float value) {
 		act_buf_t[t] = 1.2f;
 		return;
 	}
+	if (action == "feint") {
+		if (has && state == PLAY) do_feint(c, t);
+		return;
+	}
+	if (action == "finesse") {
+		if (has && !restart && c->rid != R_GK && fdist(c->pos, opp_goal(t)) <= CLEAR_DIST) {
+			float aim = 0.f;
+			bool ha = human_aim(t, aim);
+			shoot(c, value > 0.f ? value : 0.75f, ha, aim, true, true);
+		}
+		return;
+	}
 	if (action == "slide") {
 		if (!has && state == PLAY) {
 			Vector3 d = in_move[t];
@@ -961,6 +1080,35 @@ void PMMatch::human_action(int t, const String &action, float value) {
 		}
 	}
 	if (restart && holder != c) begin_play();
+}
+
+// Feint: a quick step past the defender. The better the dribbling, the more often he buys it.
+void PMMatch::do_feint(Footballer *c, int t) {
+	if (c->feint_cd > 0.f || c->stun > 0.f || c->rid == R_GK) return;
+	Vector3 f = c->forward(), side(-f.z, 0, f.x);
+	Vector3 mv = in_move[t];
+	Footballer *opp = nullptr;
+	float bd = 3.2f;
+	for (auto *o : squads[1 - t]) {
+		float d = fdist(o->pos, c->pos);
+		if (d < bd && (o->pos - c->pos).dot(f) > -0.6f) {
+			bd = d;
+			opp = o;
+		}
+	}
+	float sg = mv.dot(side);
+	if (std::fabs(sg) < 0.25f) sg = opp ? -(opp->pos - c->pos).dot(side) : (randf() < 0.5f ? 1.f : -1.f);
+	c->feint_dir = (side * signf(sg == 0.f ? 1.f : sg) * 0.85f + f * 0.55f).normalized();
+	c->feint_t = 0.26f;
+	c->feint_cd = 1.1f;
+	c->protect = std::max(c->protect, 0.45f);
+	c->stamina = std::max(0.f, c->stamina - 0.02f);
+	if (opp && randf() < clampf(0.45f + ((float)c->data.dri - (float)opp->data.def) / 90.f, 0.2f, 0.85f)) {
+		opp->stun = std::max(opp->stun, 0.42f);
+		opp->vel = -c->feint_dir * 2.2f; // sold the wrong way
+	}
+	dbg["feints"] = (int)dbg.get("feints", 0) + 1;
+	PMSfx::p("kick", -12.f);
 }
 
 void PMMatch::do_slide(Footballer *c, Vector3 dir) {
@@ -1157,6 +1305,11 @@ bool PMMatch::local_attack() const {
 bool PMMatch::local_far() const {
 	if (is_client || !holder) return false;
 	return holder->rid == R_GK || fdist(holder->pos, opp_goal(local_team)) > CLEAR_DIST;
+}
+
+Control *PMMatch::nav_root() const { return hud ? hud->overlay_root() : nullptr; }
+void PMMatch::close_pause() {
+	if (hud) hud->close_overlay();
 }
 
 void PMMatch::hud_press(const String &n) {
@@ -1370,7 +1523,7 @@ void PMMatch::ai_carrier(Footballer *p, float delta) {
 		float block = shot_block(p);
 		float q = clampf((28.f - dg) / 17.f, 0.f, 1.f) * (1.f - block * 0.5f);
 		if (dg < 12.5f || randf() < q * 0.7f) {
-			shoot(p, randr(0.7f, 0.95f), false, 0.f, false);
+			shoot(p, randr(0.7f, 0.95f), false, 0.f, false, dg > 14.f && std::fabs(p->pos.z) > 5.f && randf() < 0.35f);
 			return;
 		}
 	}
@@ -1527,6 +1680,7 @@ void PMMatch::kick_to(Footballer *p, Vector3 tg, const String &kind, float skill
 void PMMatch::release(Footballer *p) {
 	holder = nullptr;
 	gk_hands = false;
+	ball_spin = 0.f;
 	last_kicker = p;
 	last_team = p->team;
 	p->kick_cd = 0.35f;
@@ -1540,7 +1694,7 @@ void PMMatch::release(Footballer *p) {
 	PMSfx::p("kick", -4.f);
 }
 
-void PMMatch::shoot(Footballer *p, float power, bool has_aim, float aim_z, bool human_shot) {
+void PMMatch::shoot(Footballer *p, float power, bool has_aim, float aim_z, bool human_shot, bool finesse) {
 	int t = p->team;
 	Vector3 goal = opp_goal(t);
 	Footballer *gk = squads[1 - t][0];
@@ -1556,14 +1710,28 @@ void PMMatch::shoot(Footballer *p, float power, bool has_aim, float aim_z, bool 
 	flat.y = 0;
 	float d = std::max(flat.length(), 1.f);
 	float err = ((100.f - skill) / 100.f * 0.085f + d / 300.f) / ai_skill[t];
+	if (finesse) {
+		aim_y = std::min(aim_y, 1.9f);
+		err *= 0.6f;
+	}
 	flat = flat.rotated(Vector3(0, 1, 0), randn(err));
 	float spd = (18.f + skill / 99.f * 12.f) * lerpf(0.7f, 1.08f, clampf(power, 0.f, 1.05f));
+	if (finesse) spd = std::min(spd * 0.80f, 24.f);
 	float tt = d / spd;
+	float spin = 0.f;
+	if (finesse) {
+		// starts outside the post and curls back in: the flight turns by "bend", so it leaves at half of it the other way
+		float bend = clampf(d / 34.f, 0.25f, 0.62f) * (aim_z >= p->pos.z * 0.35f ? 1.f : -1.f) * dir[t];
+		spin = bend / tt;
+		flat = flat.rotated(Vector3(0, 1, 0), -bend * 0.5f);
+	}
 	ball_vel = flat.normalized() * spd;
 	ball_vel.y = (aim_y - ball_pos.y) / tt + 0.5f * G * tt + randn(err * 4.f);
 	last_shot_d = d;
 	release(p);
+	ball_spin = spin;
 	shot_live = true;
+	if (human_shot) rumble(0.2f, 0.35f + 0.4f * power, 0.16f);
 	shots[t]++;
 	p->st.shots++;
 }
@@ -1617,6 +1785,7 @@ void PMMatch::try_tackle(Footballer *p, bool forced, float prob) {
 }
 
 void PMMatch::gain(Footballer *p) {
+	ball_spin = 0.f;
 	if (last_kicker && last_kicker != p && last_kicker == last_passer) {
 		if (last_kicker->team == p->team) {
 			last_kicker->st.passes_ok++;
@@ -1699,6 +1868,14 @@ void PMMatch::move_players(float delta) {
 				}
 			}
 			if (p->slide_t <= 0.f) p->stun = std::max(p->stun, p->slide_won ? 0.25f : 0.5f);
+			p->pos.x = clampf(p->pos.x, -HL - 3.5f, HL + 3.5f);
+			p->pos.z = clampf(p->pos.z, -HW - 2.5f, HW + 2.5f);
+			p->pos.y = 0;
+			continue;
+		}
+		if (p->feint_t > 0.f && p == holder && state == PLAY) {
+			p->vel = p->feint_dir * std::max(6.2f, Vector2(p->vel.x, p->vel.z).length());
+			p->pos += p->vel * delta;
 			p->pos.x = clampf(p->pos.x, -HL - 3.5f, HL + 3.5f);
 			p->pos.z = clampf(p->pos.z, -HW - 2.5f, HW + 2.5f);
 			p->pos.y = 0;
@@ -1809,6 +1986,10 @@ void PMMatch::update_ball(float delta) {
 		ball_pos = ball_pos.lerp(tg, std::min(1.f, delta * 20.f));
 		ball_vel = holder->vel;
 		return;
+	}
+	if (ball_spin != 0.f) {
+		ball_vel = ball_vel.rotated(Vector3(0, 1, 0), ball_spin * delta);
+		if (in_net || state != PLAY || std::fabs(ball_pos.x) > HL) ball_spin = 0.f;
 	}
 	ball_vel.y -= G * delta;
 	ball_pos += ball_vel * delta;
@@ -2040,6 +2221,11 @@ void PMMatch::debug_ball(Vector3 p, Vector3 v) {
 	ball_vel = v;
 }
 
+void PMMatch::debug_place(int gid, Vector3 p) {
+	players[gid]->pos = players[gid]->target = p;
+	players[gid]->vel = Vector3();
+}
+
 void PMMatch::debug_give(int gid) {
 	if (gid >= 0 && gid < (int)players.size()) gain(players[gid]);
 }
@@ -2084,6 +2270,7 @@ void PMMatch::goal_scored(int st) {
 	event("goal", nm, team_colors[st]);
 	PMSfx::p("whistle");
 	PMSfx::p("cheer");
+	rumble(0.6f, 0.9f, 0.7f);
 }
 
 Vector3 PMMatch::sp_dir() const {

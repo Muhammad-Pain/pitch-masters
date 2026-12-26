@@ -206,15 +206,18 @@ jobs:
         run: |
           mkdir -p shots
           G=~/godot/Godot.app/Contents/MacOS/Godot
-          PM_OUT="$PWD/shots" perl -e 'alarm 420; exec @ARGV' $G --path game res://tests/desk.tscn > shots/desk.log 2>&1 || echo "::warning::desk test exit code $?"
-          cat shots/desk.log | head -80
+          run() { PM_OUT="$PWD/shots" perl -e 'alarm shift; exec @ARGV' "$@"; }
+          run 300 $G --path game res://tests/desk.tscn > shots/desk.log 2>&1 || echo "::warning::desk test exit code $?"
+          head -60 shots/desk.log
+          run 300 $G --path game --rendering-method forward_plus --fixed-fps 60 res://tests/look.tscn -- metal > shots/look.log 2>&1 || echo "::warning::look test exit code $?"
+          head -60 shots/look.log
           "build/Pitch Masters.app/Contents/MacOS/Pitch Masters" > shots/app.log 2>&1 &
           P=$!
           sleep 40
           screencapture -x shots/app.png || true
           if kill -0 $P 2>/dev/null; then echo "APP RUNS"; kill $P; else echo "APP STOPPED"; cat shots/app.log; exit 1; fi
           cat shots/app.log | head -40
-          for f in app desk_menu desk_match desk_pause; do
+          for f in app desk_match metal_menu metal_match metal_close metal_bowl; do
             sips -s format jpeg -s formatOptions 70 -Z 900 shots/$f.png --out shots/$f.jpg > /dev/null && echo "IMG $f $(base64 -i shots/$f.jpg | tr -d '\n')"
           done
 

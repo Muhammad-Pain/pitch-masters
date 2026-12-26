@@ -34,13 +34,22 @@ class PMHud : public godot::Control {
 	Vector2 pass_from;
 	void fire_pass(bool lob);
 	bool tpress_on = false;
+	bool shoot_fin = false; // the shot will be curled
+	int shoot_finger = -1, sprint_finger = -1;
+	Vector2 shoot_from, sprint_from;
+	bool trig_was[2] = { false, false }, rs_was = false;
+	float touch_alpha = 1.f;
+	bool joy_fixed = false;
 	bool desk = false, pad_used = false; // desktop build: keys are shown on the buttons
 	float hint_t = 14.f;
 	std::map<String, bool> key_on;
 	godot::VBoxContainer *overlay_box = nullptr;
-	void close_overlay();
 	void key_action(const String &name, bool on);
-	void pad_button(int b, bool on);
+	void act(int a, bool on);
+	void pad_code(int code, bool on);
+	bool act_held(int a) const; // key or gamepad button of an action
+	void draw_intro();
+	void draw_halftime();
 	int controls = 1; // 0 buttons, 1 buttons + gestures, 2 gestures only
 	int ges_index = -1;
 	Vector2 ges_start, ges_cur;
@@ -86,6 +95,8 @@ public:
 	void banner(const String &t, Color c, float dur);
 	void set_banner_time(float t) { banner_t = t; }
 	void on_back();
+	void close_overlay();
+	godot::Control *overlay_root() const { return overlay; }
 	void press(const String &name);
 	void release(const String &name);
 	void set_test_joy(Vector2 v) { test_joy = true; joy_vec = v; }

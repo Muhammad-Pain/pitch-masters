@@ -22,6 +22,10 @@ godot::MeshInstance3D *box(godot::Node3D *root, Vector3 size, Vector3 pos, const
 // Builds pitch, goals, ad boards (texts), stands, floodlights, sky and light.
 void set_excitement(float e);
 void release();
+void set_rain(bool on);                  // call before build()
+bool is_raining();
+// per frame: 3D grass around the point the camera looks at, rain around the camera
+void follow(godot::Node3D *root);
 void build(godot::Node3D *root, const std::vector<String> &boards, Color home = Color(0.12f, 0.23f, 0.54f), Color away = Color(0.62f, 0.07f, 0.22f));
 
 } // namespace stadium

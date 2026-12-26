@@ -631,6 +631,7 @@ VBoxContainer *modal(Control *parent, float width) {
 	ColorRect *dim = memnew(ColorRect);
 	dim->set_color(Color(0, 0, 0, 0.75f));
 	dim->set_mouse_filter(Control::MOUSE_FILTER_STOP);
+	dim->set_meta("pm_modal", true);
 	parent->add_child(dim);
 	full_rect(dim);
 	CenterContainer *cc = memnew(CenterContainer);
@@ -668,6 +669,7 @@ void toast(Control *parent, const String &text, Color c) {
 }
 
 void clickable(Control *c, std::function<void()> cb) {
+	c->set_meta("pm_click", true);
 	c->set_mouse_filter(Control::MOUSE_FILTER_STOP);
 	c->connect("gui_input", FnV(c, [cb](const Variant &e) {
 		Ref<InputEventMouseButton> mb = e;

@@ -4,6 +4,7 @@
 #include "footballer.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 
@@ -37,6 +38,15 @@ public:
 	String act_buf[2];
 	float act_buf_t[2] = { 0.f, 0.f }, act_buf_v[2] = { 0.f, 0.f };
 	float throw_grace = 0.f;
+	float ball_spin = 0.f;          // finesse shots curl: radians per second around the vertical axis
+	float intro_t = 0.f, intro_len = 0.f; // camera flight before the kick-off
+	bool rainy = false;
+	float shake_t = 0.f;
+	bool in_intro() const { return intro_t > 0.f; }
+	void skip_intro() { if (intro_t > 0.35f) intro_t = 0.35f; }
+	void intro_camera(float delta);
+	void rumble(float weak, float strong, float t);
+	void set_dof(float focus);      // blurs the background of cinematic shots; 0 = off
 	Footballer *press_on[2] = { nullptr, nullptr };
 	static constexpr float CLEAR_DIST = 48.f;
 	bool in_sprint[2] = { false, false }, in_press[2] = { false, false }, in_tpress[2] = { false, false };
@@ -84,7 +94,7 @@ public:
 	Vector3 celebrate_spot;
 	void skip_replay();
 	float replay_t = 0.f, replay_len = 0.f;
-	int replay_start = 0, replay_frames = 0, goal_team = 0;
+	int replay_cut = 0, replay_start = 0, replay_frames = 0, goal_team = 0;
 	void record_frame();
 	void start_replay();
 	void replay_render(float delta);
@@ -123,6 +133,8 @@ public:
 	int get_holder() const;
 	void debug_ball(Vector3 p, Vector3 v);
 	void debug_give(int gid);
+	void debug_place(int gid, Vector3 p);
+	void debug_action(const String &a, float v) { local_action(a, v); }
 	bool local_far() const;
 	void local_action(const String &a, float value = 0.f);
 	void toggle_auto();
@@ -130,6 +142,8 @@ public:
 	bool local_has_ball() const;
 	float view_side() const { return local_team == 0 ? 1.f : -1.f; }
 	String clock_text() const;
+	godot::Control *nav_root() const; // pause window, for keyboard / gamepad control
+	void close_pause();
 	bool can_pause() const { return mode != "pvp"; }
 	void set_paused(bool p) { paused = p; }
 	void exit_match();
@@ -149,6 +163,7 @@ public:
 	Vector3 get_player_pos(int gid) const;
 	Dictionary get_dbg() const { return dbg; }
 	void force_fulltime() { fulltime(); }
+	void force_halftime() { halftime(); }
 	void debug_goal(int t);
 	void hud_press(const String &name);
 	void hud_release(const String &name);
@@ -194,6 +209,7 @@ private:
 	void switch_player(int t);
 	bool human_aim(int t, float &aim) const;
 	void do_slide(Footballer *c, Vector3 dir);
+	void do_feint(Footballer *c, int t);
 	void gesture_tap(int t, Footballer *c, bool has, Vector3 w);
 	void gesture_swipe(int t, Footballer *c, bool has, Vector3 dir, float power);
 	void human_pass(int t, Footballer *c, const String &kind);
@@ -215,7 +231,7 @@ private:
 	void do_pass(Footballer *p, Footballer *mate, bool through, bool lob, Vector3 lead = Vector3());
 	void kick_to(Footballer *p, Vector3 tgt, const String &kind, float skill);
 	void release(Footballer *p);
-	void shoot(Footballer *p, float power, bool has_aim, float aim_z, bool human_shot);
+	void shoot(Footballer *p, float power, bool has_aim, float aim_z, bool human_shot, bool finesse = false);
 	void gk_distribute(Footballer *gk);
 	void try_tackle(Footballer *p, bool forced, float prob);
 	void gain(Footballer *p);

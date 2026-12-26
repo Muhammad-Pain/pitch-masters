@@ -5,6 +5,7 @@
 #include "match/hud.h"
 #include "ui_kit.h"
 #include "match/match.h"
+#include "nav.h"
 #include "net.h"
 #include "screens.h"
 #include "sfx.h"
@@ -20,6 +21,7 @@ static void initialize_pm(ModuleInitializationLevel level) {
 	if (level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
 	GDREGISTER_CLASS(pm::PMSfx);
 	GDREGISTER_CLASS(pm::PMNet);
+	GDREGISTER_CLASS(pm::PMNav);
 	GDREGISTER_CLASS(pm::PMApp);
 	GDREGISTER_CLASS(pm::PMScreen);
 	GDREGISTER_CLASS(pm::PMTitle);

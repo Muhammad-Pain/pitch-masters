@@ -30,6 +30,9 @@ void PMHud::_ready() {
 	if (bold.is_null()) bold = font;
 	desk = GameData::desktop_ui();
 	controls = desk ? 0 : GameData::get().settings.controls;
+	static const float al[3] = { 0.55f, 1.f, 1.5f };
+	touch_alpha = al[GameData::get().settings.btn_alpha];
+	joy_fixed = GameData::get().settings.joy_fixed;
 }
 
 bool PMHud::button_visible(const String &name) const { return controls < 2 || name == "sprint"; }
@@ -105,11 +108,11 @@ void PMHud::layout() {
 	buttons["through"] = { Vector2(s.x - 300, s.y - 288), 74.f, Color::html("4ade80"), S("РАЗРЕЗ"), S("ПОМОЩЬ") };
 	buttons["shoot"] = { Vector2(s.x - 126, s.y - 322), 74.f, Color::html("fb7185"), S("УДАР"), S("ПОДКАТ") };
 	buttons["sprint"] = { Vector2(s.x - 138, s.y - 134), 88.f, Color::html("facc15"), S("РЫВОК"), S("ПРЕССИНГ") };
-	if (desk) { // smaller: they are hints for the keys, but the mouse works on them too
-		for (auto &kv : buttons) {
-			kv.second.pos = s + (kv.second.pos - s) * 0.72f;
-			kv.second.r *= 0.72f;
-		}
+	static const float sz[3] = { 0.84f, 1.f, 1.16f };
+	float k = desk ? 0.72f : sz[GameData::get().settings.btn_size]; // on a computer they are hints for the keys
+	for (auto &kv : buttons) {
+		kv.second.pos = s + (kv.second.pos - s) * k;
+		kv.second.r *= k;
 	}
 }
 
@@ -130,35 +133,64 @@ void PMHud::_process(double delta) {
 	queue_redraw();
 }
 
+static int first_pad() {
+	TypedArray<int> p = Input::get_singleton()->get_connected_joypads();
+	return p.is_empty() ? -1 : (int)p[0];
+}
+
+bool PMHud::act_held(int a) const {
+	Input *in = Input::get_singleton();
+	const Settings &st = GameData::get().settings;
+	if (st.keys[a] && in->is_physical_key_pressed((Key)st.keys[a])) return true;
+	int id = first_pad(), c = st.pads[a];
+	if (id < 0 || c < 0) return false;
+	if (c >= 100) return in->get_joy_axis(id, c == 100 ? JOY_AXIS_TRIGGER_LEFT : JOY_AXIS_TRIGGER_RIGHT) > 0.4f;
+	return in->is_joy_button_pressed(id, (JoyButton)c);
+}
+
 void PMHud::keyboard() {
 	if (overlay || !m) return;
 	Input *in = Input::get_singleton();
 	Vector2 k;
-	if (in->is_physical_key_pressed(KEY_A) || in->is_physical_key_pressed(KEY_LEFT)) k.x -= 1;
-	if (in->is_physical_key_pressed(KEY_D) || in->is_physical_key_pressed(KEY_RIGHT)) k.x += 1;
-	if (in->is_physical_key_pressed(KEY_W) || in->is_physical_key_pressed(KEY_UP)) k.y += 1;
-	if (in->is_physical_key_pressed(KEY_S) || in->is_physical_key_pressed(KEY_DOWN)) k.y -= 1;
+	if (act_held(ACT_LEFT) || in->is_physical_key_pressed(KEY_LEFT)) k.x -= 1;
+	if (act_held(ACT_RIGHT) || in->is_physical_key_pressed(KEY_RIGHT)) k.x += 1;
+	if (act_held(ACT_UP) || in->is_physical_key_pressed(KEY_UP)) k.y += 1;
+	if (act_held(ACT_DOWN) || in->is_physical_key_pressed(KEY_DOWN)) k.y -= 1;
 	k = k.length() > 0 ? k.normalized() : Vector2();
-	bool pad_big = false;
-	if (desk && !in->get_connected_joypads().is_empty()) {
-		int id = in->get_connected_joypads()[0];
+	int id = first_pad();
+	if (id >= 0) {
 		Vector2 st(in->get_joy_axis(id, JOY_AXIS_LEFT_X), -in->get_joy_axis(id, JOY_AXIS_LEFT_Y));
 		if (st.length() > 0.22f) {
 			k = st.limit_length(1.f);
 			pad_used = true;
 		}
-		pad_big = in->get_joy_axis(id, JOY_AXIS_TRIGGER_RIGHT) > 0.4f || in->is_joy_button_pressed(id, JOY_BUTTON_RIGHT_SHOULDER);
+		for (int i = 0; i < 2; i++) { // triggers are axes: turn them into presses
+			bool on = in->get_joy_axis(id, i == 0 ? JOY_AXIS_TRIGGER_LEFT : JOY_AXIS_TRIGGER_RIGHT) > 0.4f;
+			if (on != trig_was[i]) {
+				trig_was[i] = on;
+				pad_code(100 + i, on);
+			}
+		}
+		// flick of the right stick = feint
+		Vector2 rs(in->get_joy_axis(id, JOY_AXIS_RIGHT_X), in->get_joy_axis(id, JOY_AXIS_RIGHT_Y));
+		bool on = rs.length() > 0.7f;
+		if (on && !rs_was) act(ACT_FEINT, true);
+		rs_was = on;
 	}
 	if (joy_index == -1 && !test_joy) joy_vec = k;
 	m->local_move(joy_vec);
 	// the big button: sprint with the ball, pressing without it (your player hunts the ball by himself)
-	bool big = btn_touch.count("sprint") || in->is_physical_key_pressed(KEY_SHIFT) || in->is_physical_key_pressed(KEY_SPACE) || pad_big;
+	bool big = btn_touch.count("sprint") || in->is_physical_key_pressed(KEY_SHIFT) || act_held(ACT_SPRINT);
 	key_on["sprint"] = big;
 	m->local_sprint(big);
 	m->local_press(!m->local_attack() && big);
 }
 
 void PMHud::key_action(const String &name, bool on) {
+	if (on && m->in_intro()) {
+		m->skip_intro();
+		return;
+	}
 	if (on && m->replay) {
 		if (m->mode != "pvp") m->skip_replay();
 		return;
@@ -168,20 +200,41 @@ void PMHud::key_action(const String &name, bool on) {
 	else release(name);
 }
 
-void PMHud::pad_button(int b, bool on) {
-	pad_used = true;
-	if (b == JOY_BUTTON_START) {
-		if (!on) return;
-		if (overlay) close_overlay();
-		else open_pause();
-		return;
+void PMHud::act(int a, bool on) {
+	switch (a) {
+		case ACT_PASS: key_action("pass", on); break;
+		case ACT_THROUGH: key_action("through", on); break;
+		case ACT_SHOOT: key_action("shoot", on); break;
+		case ACT_LOB:
+			if (on) key_action("lob", true);
+			break;
+		case ACT_FEINT:
+			if (on && !m->replay) m->local_action("feint");
+			break;
+		case ACT_FINESSE:
+			if (on && shoot_hold >= 0.f) shoot_fin = true;
+			break;
+		case ACT_AUTO:
+			if (on) {
+				m->toggle_auto();
+				PMSfx::p("click");
+			}
+			break;
+		case ACT_PAUSE:
+			if (on) open_pause();
+			break;
+		default: break;
 	}
-	if (overlay && on) return;
-	if (b == JOY_BUTTON_A) key_action("pass", on);
-	else if (b == JOY_BUTTON_Y) key_action("through", on);
-	else if (b == JOY_BUTTON_X || b == JOY_BUTTON_B) key_action("shoot", on);
-	else if (b == JOY_BUTTON_LEFT_SHOULDER && on) key_action("lob", true);
-	else if (b == JOY_BUTTON_BACK && on) m->toggle_auto();
+}
+
+void PMHud::pad_code(int code, bool on) {
+	pad_used = true;
+	if (overlay) {
+		if (on && code == GameData::get().settings.pads[ACT_PAUSE]) close_overlay();
+		if (on) return;
+	}
+	for (int a = 0; a < ACT_N; a++)
+		if (GameData::get().settings.pads[a] == code) act(a, on);
 }
 
 void PMHud::_unhandled_key_input(const Ref<InputEvent> &e) {
@@ -191,41 +244,24 @@ void PMHud::_unhandled_key_input(const Ref<InputEvent> &e) {
 	bool on = k->is_pressed();
 	Key c = k->get_physical_keycode();
 	if (overlay) {
-		if (on && (c == KEY_ESCAPE || c == KEY_P)) close_overlay();
+		if (on && (int)c == GameData::get().settings.keys[ACT_PAUSE]) close_overlay();
 		if (on) return; // releases still go through, so no button stays held
 	}
 	if (on) pad_used = false;
-	switch (c) {
-		case KEY_J: key_action("pass", on); break;
-		case KEY_L: key_action("through", on); break;
-		case KEY_K: key_action("shoot", on); break;
-		case KEY_I:
-			if (on) key_action("lob", true);
-			break;
-		case KEY_Q:
-			if (on) {
-				m->toggle_auto();
-				PMSfx::p("click");
-			}
-			break;
-		case KEY_SPACE:
-		case KEY_ENTER:
-			if (on && m->replay && m->mode != "pvp") m->skip_replay();
-			break;
-		case KEY_P:
-		case KEY_ESCAPE:
-			if (on) open_pause();
-			break;
-		default:
-			break;
+	if (on && (c == KEY_SPACE || c == KEY_ENTER)) {
+		if (m->in_intro()) m->skip_intro();
+		else if (m->replay && m->mode != "pvp") m->skip_replay();
 	}
+	for (int a = 0; a < ACT_N; a++)
+		if (GameData::get().settings.keys[a] == (int)c) act(a, on);
 }
 
 void PMHud::_input(const Ref<InputEvent> &e) {
 	if (!m) return;
 	Ref<InputEventJoypadButton> jb = e;
 	if (jb.is_valid()) {
-		if (desk) pad_button(jb->get_button_index(), jb->is_pressed());
+		pad_code(jb->get_button_index(), jb->is_pressed());
+		if (!overlay) get_viewport()->set_input_as_handled();
 		return;
 	}
 	if (overlay) return;
@@ -249,6 +285,11 @@ void PMHud::_input(const Ref<InputEvent> &e) {
 }
 
 void PMHud::touch(int index, Vector2 p, bool pressed) {
+	if (pressed && m->in_intro()) {
+		m->skip_intro();
+		get_viewport()->set_input_as_handled();
+		return;
+	}
 	if (pressed && m->replay && m->mode != "pvp") {
 		m->skip_replay();
 		get_viewport()->set_input_as_handled();
@@ -280,6 +321,12 @@ void PMHud::touch(int index, Vector2 p, bool pressed) {
 			if (hit == "pass" || hit == "through") {
 				pass_finger = index;
 				pass_from = p;
+			} else if (hit == "shoot") {
+				shoot_finger = index;
+				shoot_from = p;
+			} else if (hit == "sprint") {
+				sprint_finger = index;
+				sprint_from = p;
 			}
 			press(hit);
 			get_viewport()->set_input_as_handled();
@@ -295,7 +342,7 @@ void PMHud::touch(int index, Vector2 p, bool pressed) {
 		}
 		if (p.x < get_size().x * 0.52f && joy_index == -1 && p.y > get_size().y * 0.25f) {
 			joy_index = index;
-			joy_center = p;
+			joy_center = joy_fixed ? Vector2(200, get_size().y - 170) : p;
 			joy_vec = Vector2();
 			test_joy = false;
 			get_viewport()->set_input_as_handled();
@@ -314,6 +361,8 @@ void PMHud::touch(int index, Vector2 p, bool pressed) {
 			release(n);
 		}
 		if (index == pass_finger) pass_finger = -1;
+		if (index == shoot_finger) shoot_finger = -1;
+		if (index == sprint_finger) sprint_finger = -1;
 	}
 }
 
@@ -326,11 +375,20 @@ void PMHud::drag(int index, Vector2 p) {
 		fire_pass(true);
 		return;
 	}
+	if (index == shoot_finger && shoot_from.y - p.y > 34.f) {
+		shoot_fin = shoot_hold >= 0.f; // flick up while charging = curled shot
+		return;
+	}
+	if (index == sprint_finger && sprint_from.distance_to(p) > 40.f) {
+		sprint_finger = -1; // a flick from the sprint button = feint
+		m->local_action("feint");
+		return;
+	}
 	if (index != joy_index) return;
 	Vector2 d = p - joy_center;
 	if (d.length() > JOY_R) {
-		joy_center = p - d.normalized() * JOY_R;
-		d = p - joy_center;
+		if (!joy_fixed) joy_center = p - d.normalized() * JOY_R;
+		d = d.normalized() * JOY_R;
 	}
 	Vector2 v = d / JOY_R;
 	v.y = -v.y;
@@ -351,7 +409,10 @@ void PMHud::press(const String &name) {
 	if (name == "shoot") {
 		if (!att) m->local_action("slide");
 		else if (m->local_far()) m->local_action("shoot", 0.8f); // clearance
-		else shoot_hold = 0.f;
+		else {
+			shoot_hold = 0.f;
+			shoot_fin = false;
+		}
 	} else if (name == "pass" || name == "through") {
 		if (att) {
 			// played on release; a flick upwards on the button makes it a high ball
@@ -378,7 +439,7 @@ void PMHud::release(const String &name) {
 	if (name == "shoot" && shoot_hold >= 0.f) {
 		float power = clampf(0.45f + shoot_hold * 0.75f, 0.45f, 1.05f);
 		shoot_hold = -1.f;
-		m->local_action("shoot", power);
+		m->local_action(shoot_fin || act_held(ACT_FINESSE) ? "finesse" : "shoot", power);
 	}
 }
 
@@ -420,7 +481,12 @@ void PMHud::open_pause() {
 	Button *b2 = kit::button(S("Выйти из матча"), kit::PANEL2, 26);
 	b2->connect("pressed", Fn(b2, [this] { m->exit_match(); }));
 	v->add_child(b2);
-	v->add_child(kit::label(desk ? S("WASD или стрелки — бег. J пас, L разрез, I навес, K удар (держите).\nПробел — рывок и прессинг. Q — авто.") : S("Удар — держите для силы. Свайп вверх по ПАС — навес. ПРЕССИНГ — держите, игрок сам отбирает мяч."), 20, kit::MUTED, HORIZONTAL_ALIGNMENT_CENTER));
+	const Settings &st = GameData::get().settings;
+	auto kl = [&](int a) { return pad_used ? pad_label(st.pads[a]) : key_label(st.keys[a]); };
+	String help = desk || pad_used
+			? kl(ACT_PASS) + S(" — пас    ") + kl(ACT_THROUGH) + S(" — разрез    ") + kl(ACT_LOB) + S(" — навес    ") + kl(ACT_SHOOT) + S(" — удар (держать)\n") + kl(ACT_FINESSE) + S(" + удар — кручёный    ") + kl(ACT_FEINT) + S(" — финт    ") + kl(ACT_SPRINT) + S(" — рывок / прессинг")
+			: S("Удар — держите для силы, свайп вверх — кручёный.\nСвайп вверх по ПАС — навес. Свайп по РЫВОК — финт.\nПРЕССИНГ — держите, игрок сам отбирает мяч.");
+	v->add_child(kit::label(help, 20, kit::MUTED, HORIZONTAL_ALIGNMENT_CENTER));
 }
 
 void PMHud::confirm_exit() {
@@ -464,6 +530,10 @@ void PMHud::_draw() {
 	if (!m) return;
 	Vector2 s = get_size();
 	const Color glass(0.03f, 0.05f, 0.12f, 0.72f);
+	if (m->in_intro()) {
+		draw_intro();
+		return;
+	}
 	// ---- scoreboard (top-left, broadcast style)
 	{
 		float x = 18, y = 16, h = 52;
@@ -576,17 +646,20 @@ void PMHud::_draw() {
 			if (!button_visible(kv.first)) continue;
 			const Btn &b = kv.second;
 			bool pr2 = btn_touch.count(kv.first) > 0 || key_on[kv.first];
-			float a = on ? 0.3f : 1.f;
+			float a = (on ? 0.3f : 1.f) * (desk ? 1.f : std::min(1.f, touch_alpha));
+			float ab = desk ? 1.f : std::max(1.f, touch_alpha);
 			float r = pr2 ? b.r * 0.95f : b.r;
 			draw_circle(b.pos + Vector2(0, 4), r + 2, Color(0, 0, 0, 0.20f * a));
-			draw_circle(b.pos, r, Color(0.05f, 0.24f, 0.13f, (pr2 ? 0.85f : 0.50f) * a));
+			draw_circle(b.pos, r, Color(0.05f, 0.24f, 0.13f, (pr2 ? 0.85f : std::min(0.9f, 0.50f * ab)) * a));
 			draw_circle(b.pos + Vector2(0, -r * 0.10f), r * 0.86f, Color(0.16f, 0.46f, 0.27f, (pr2 ? 0.75f : 0.38f) * a));
 			draw_arc(b.pos, r - 1.5f, 0, Math_TAU, 56, pr2 ? Color(b.color, 0.95f * a) : Color(1, 1, 1, 0.30f * a), pr2 ? 4.f : 2.f, true);
 			String t = att ? b.label : b.alt;
 			if (kv.first == "shoot" && att && far) t = S("ВЫНОС");
 			text_b(b.pos + Vector2(0, 2), t, desk ? 17 : (kv.first == "sprint" ? 25 : 22), Color(1, 1, 1, a), r * 1.62f);
-			if (desk) {
-				String key = kv.first == "pass" ? (pad_used ? S("A") : S("J")) : kv.first == "through" ? (pad_used ? S("Y") : S("L")) : kv.first == "shoot" ? (pad_used ? S("X") : S("K")) : (pad_used ? S("RT") : S("ПРОБЕЛ"));
+			if (desk || pad_used) {
+				int ac = kv.first == "pass" ? ACT_PASS : kv.first == "through" ? ACT_THROUGH : kv.first == "shoot" ? ACT_SHOOT : ACT_SPRINT;
+				const Settings &st = GameData::get().settings;
+				String key = pad_used ? pad_label(st.pads[ac]) : key_label(st.keys[ac]);
 				float kw = std::max(28.f, bold->get_string_size(key, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x + 16.f);
 				Vector2 q = b.pos + Vector2(0, -r);
 				rrect(Rect2(q - Vector2(kw * 0.5f, 13), Vector2(kw, 26)), Color(0.96f, 0.97f, 0.98f, 0.95f * a), 7);
@@ -602,7 +675,9 @@ void PMHud::_draw() {
 			}
 		}
 		if (desk && hint_t > 0.f) {
-			String ht = pad_used ? S("Стик — бег    LB — навес    Back — авто    Start — пауза") : S("WASD / стрелки — бег    I — навес    Q — авто    Esc — пауза");
+			const Settings &hs = GameData::get().settings;
+			auto kl = [&](int a) { return pad_used ? pad_label(hs.pads[a]) : key_label(hs.keys[a]); };
+			String ht = kl(ACT_LOB) + S(" — навес    ") + kl(ACT_FEINT) + S(" — финт    ") + kl(ACT_FINESSE) + S(" + удар — кручёный    ") + kl(ACT_AUTO) + S(" — авто");
 			float ha = clampf(hint_t, 0.f, 1.f);
 			float hw = bold->get_string_size(ht, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x;
 			rrect(Rect2(Vector2(18, s.y - 52), Vector2(hw + 28, 36)), Color(0.03f, 0.05f, 0.12f, 0.72f * ha), 10);
@@ -629,6 +704,7 @@ void PMHud::_draw() {
 			draw_arc(sb.pos, sb.r + 10, -Math_PI * 0.5f, -Math_PI * 0.5f + Math_TAU * frac, 48, pw < 0.92f ? Color::html("facc15") : Color::html("ef4444"), 7.f);
 		}
 	}
+	draw_halftime();
 	// ---- event banner
 	if (banner_t > 0.f && !banner_text.is_empty()) {
 		float a = clampf(banner_t * 2.f, 0.f, 1.f);
@@ -644,6 +720,65 @@ void PMHud::_draw() {
 			draw_string_outline(bold, Vector2(c.x - tw * 0.5f, c.y + 26), banner_text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 8, Color(0, 0, 0, 0.6f * a));
 			draw_string(bold, Vector2(c.x - tw * 0.5f, c.y + 26), banner_text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 1, 1, a));
 		}
+	}
+}
+
+// line-ups shown during the flight before the kick-off
+void PMHud::draw_intro() {
+	Vector2 s = get_size();
+	float t = m->intro_len - m->intro_t;
+	float a = clampf(t * 2.f, 0.f, 1.f) * clampf(m->intro_t * 3.f, 0.f, 1.f);
+	Color glass(0.03f, 0.05f, 0.12f, 0.80f * a);
+	float w = 330, h = 452, y = (s.y - h) * 0.5f + 10;
+	for (int k = 0; k < 2; k++) {
+		float slide = 1.f - clampf((t - 0.25f) * 2.5f, 0.f, 1.f);
+		slide = slide * slide * (w + 40);
+		float x = k == 0 ? 26 - slide : s.x - w - 26 + slide;
+		Color tc = m->team_colors[k].get_luminance() < 0.12f ? m->team_colors[k].lightened(0.35f) : m->team_colors[k];
+		rrect(Rect2(Vector2(x, y), Vector2(w, h)), glass, 18, Color(1, 1, 1, 0.10f * a), 1);
+		rrect(Rect2(Vector2(x, y), Vector2(w, 6)), Color(tc, a), 3);
+		draw_badge(Vector2(x + 38, y + 44), 22, k);
+		draw_string(bold, Vector2(x + 72, y + 52), m->teams[k].name, HORIZONTAL_ALIGNMENT_LEFT, w - 84, 24, Color(1, 1, 1, a));
+		for (int i = 0; i < (int)m->squads[k].size() && i < 11; i++) {
+			Footballer *p = m->squads[k][i];
+			float ry = y + 98 + i * 31.f;
+			float ra = a * clampf((t - 0.5f - i * 0.05f) * 4.f, 0.f, 1.f);
+			text_b(Vector2(x + 36, ry - 6), I(p->data.num), 18, Color(tc.lightened(0.3f), ra));
+			draw_string(bold, Vector2(x + 62, ry), p->data.name, HORIZONTAL_ALIGNMENT_LEFT, w - 140, 18, Color(1, 1, 1, ra));
+			text_b(Vector2(x + w - 34, ry - 6), GameData::pos_ru(p->slot_pos), 14, Color(1, 1, 1, 0.55f * ra));
+		}
+	}
+	rrect(Rect2(Vector2(s.x * 0.5f - 150, s.y - 116), Vector2(300, 66)), glass, 16);
+	text_b(Vector2(s.x * 0.5f, s.y - 92), m->teams[0].shrt + S("  —  ") + m->teams[1].shrt, 26, Color(1, 1, 1, a));
+	text_b(Vector2(s.x * 0.5f, s.y - 66), m->rainy ? S("Ночной матч • дождь") : S("Ночной матч • ясно"), 15, Color(kit::LIME, a));
+	text_b(Vector2(s.x * 0.5f, s.y - 28), S("Пробел, кнопка или касание — пропустить"), 14, Color(1, 1, 1, 0.6f * a));
+}
+
+// match statistics while the teams rest
+void PMHud::draw_halftime() {
+	if (!m || m->is_client || m->state != PMMatch::HALF || m->state_t < 1.2f || overlay) return;
+	float a = clampf((m->state_t - 1.2f) * 3.f, 0.f, 1.f);
+	Vector2 s = get_size();
+	float w = 560, h = 208, x = (s.x - w) * 0.5f, y = s.y * 0.36f + 74;
+	rrect(Rect2(Vector2(x, y), Vector2(w, h)), Color(0.03f, 0.05f, 0.12f, 0.86f * a), 18, Color(1, 1, 1, 0.10f * a), 1);
+	float tot = std::max(0.01f, m->poss_time[0] + m->poss_time[1]);
+	int ps[2] = { 0, 0 }, tk[2] = { 0, 0 };
+	for (auto *p : m->players) {
+		ps[p->team] += p->st.passes_ok;
+		tk[p->team] += p->st.tackles;
+	}
+	int po = (int)std::round(m->poss_time[0] / tot * 100.f);
+	const int v[4][2] = { { po, 100 - po }, { m->shots[0], m->shots[1] }, { ps[0], ps[1] }, { tk[0], tk[1] } };
+	const char *n[4] = { "Владение, %", "Удары", "Точные пасы", "Отборы" };
+	for (int i = 0; i < 4; i++) {
+		float ry = y + 34 + i * 46.f;
+		text_b(Vector2(x + 48, ry), I(v[i][0]), 24, Color(1, 1, 1, a));
+		text_b(Vector2(x + w - 48, ry), I(v[i][1]), 24, Color(1, 1, 1, a));
+		text_b(Vector2(x + w * 0.5f, ry - 6), S(n[i]), 17, Color(1, 1, 1, 0.75f * a));
+		float sum = std::max(1.f, (float)(v[i][0] + v[i][1])), bw = w - 190;
+		float l = bw * v[i][0] / sum;
+		rrect(Rect2(Vector2(x + 95, ry + 9), Vector2(bw, 6)), Color(1, 1, 1, 0.12f * a), 3);
+		rrect(Rect2(Vector2(x + 95, ry + 9), Vector2(std::max(4.f, l), 6)), Color(kit::LIME, a), 3);
 	}
 }
 

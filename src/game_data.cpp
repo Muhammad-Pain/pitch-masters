@@ -1,5 +1,6 @@
 #include "game_data.h"
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
@@ -283,6 +284,19 @@ Dictionary GameData::to_dict() const {
 	st["replays"] = settings.replays;
 	st["cam_v3"] = true;
 	st["controls"] = settings.controls; st["quality"] = settings.quality; st["fps"] = settings.fps; st["fullscreen"] = settings.fullscreen;
+	st["fx"] = settings.fx; st["sharp"] = settings.sharp; st["vsync"] = settings.vsync; st["show_fps"] = settings.show_fps; st["compat"] = settings.compat;
+	st["weather"] = settings.weather; st["intro"] = settings.intro; st["vibrate"] = settings.vibrate;
+	st["btn_size"] = settings.btn_size; st["btn_alpha"] = settings.btn_alpha; st["joy_fixed"] = settings.joy_fixed;
+	{
+		Array kk, pp;
+		for (int i = 0; i < ACT_N; i++) {
+			kk.push_back(settings.keys[i]);
+			pp.push_back(settings.pads[i]);
+		}
+		st["keys"] = kk;
+		st["pads"] = pp;
+	}
+
 	d["settings"] = st;
 	Dictionary dy;
 	dy["date"] = daily.date; dy["last_login"] = daily.last_login; dy["streak"] = daily.streak; dy["reward_claimed"] = daily.reward_claimed;
@@ -363,7 +377,30 @@ void GameData::from_dict(const Dictionary &d) {
 	settings.replays = (bool)st.get("replays", true);
 	settings.controls = di(st, "controls", 0, 0, 2);
 	settings.quality = di(st, "quality", -1, -1, 3);
-	settings.fps = (int)st.get("fps", 60) == 30 ? 30 : 60;
+	{
+		int f = (int)st.get("fps", 60);
+		settings.fps = f == 30 || f == 120 || f == 0 ? f : 60;
+	}
+	settings.fx = di(st, "fx", -1, -1, 1);
+	settings.sharp = di(st, "sharp", 0, 0, 100);
+	settings.vsync = (bool)st.get("vsync", true);
+	settings.show_fps = (bool)st.get("show_fps", false);
+	settings.compat = (bool)st.get("compat", false);
+	settings.weather = di(st, "weather", 2, 0, 2);
+	settings.intro = (bool)st.get("intro", true);
+	settings.vibrate = (bool)st.get("vibrate", true);
+	settings.btn_size = di(st, "btn_size", 1, 0, 2);
+	settings.btn_alpha = di(st, "btn_alpha", 1, 0, 2);
+	settings.joy_fixed = (bool)st.get("joy_fixed", false);
+	settings.default_controls();
+	{
+		Array kk = st.get("keys", Array()), pp = st.get("pads", Array());
+		if (kk.size() == ACT_N && pp.size() == ACT_N)
+			for (int i = 0; i < ACT_N; i++) {
+				settings.keys[i] = (int)kk[i];
+				settings.pads[i] = clampi((int)pp[i], -1, 101);
+			}
+	}
 	settings.fullscreen = (bool)st.get("fullscreen", false);
 	edits = d.get("edits", Dictionary());
 	if (edits.size() > 64) edits = Dictionary();
@@ -979,6 +1016,57 @@ bool GameData::rename_card(int id, const String &n0) {
 bool GameData::desktop_ui() {
 	OS *os = OS::get_singleton();
 	return os->has_feature("macos") || os->has_feature("windows") || !os->get_environment("PM_DESK").is_empty();
+}
+
+void Settings::default_controls() {
+	static const int k[ACT_N] = { KEY_J, KEY_L, KEY_I, KEY_K, KEY_SPACE, KEY_E, KEY_U, KEY_Q, KEY_ESCAPE, KEY_W, KEY_S, KEY_A, KEY_D };
+	static const int p[ACT_N] = { JOY_BUTTON_A, JOY_BUTTON_Y, JOY_BUTTON_B, JOY_BUTTON_X, JOY_BUTTON_RIGHT_SHOULDER, 101, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_BACK, JOY_BUTTON_START, -1, -1, -1, -1 };
+	for (int i = 0; i < ACT_N; i++) {
+		keys[i] = k[i];
+		pads[i] = p[i];
+	}
+}
+
+String act_name(int a) {
+	static const char *n[ACT_N] = { "Пас / смена игрока", "Разрез / помощь партнёра", "Навес", "Удар / подкат", "Рывок / прессинг", "Кручёный удар (с ударом)", "Финт", "Автоигра", "Пауза", "Бег вверх", "Бег вниз", "Бег влево", "Бег вправо" };
+	return S(n[clampi(a, 0, ACT_N - 1)]);
+}
+
+String key_label(int k) {
+	switch (k) {
+		case 0: return S("—");
+		case KEY_SPACE: return S("ПРОБЕЛ");
+		case KEY_ESCAPE: return "Esc";
+		case KEY_SHIFT: return "Shift";
+		case KEY_CTRL: return "Ctrl";
+		case KEY_ALT: return "Alt";
+		case KEY_META: return "Cmd";
+		case KEY_ENTER: return "Enter";
+		case KEY_UP: return S("↑");
+		case KEY_DOWN: return S("↓");
+		case KEY_LEFT: return S("←");
+		case KEY_RIGHT: return S("→");
+		default: return OS::get_singleton()->get_keycode_string((Key)k);
+	}
+}
+
+String pad_label(int c) {
+	if (c < 0) return S("—");
+	if (c == 100) return "LT / L2";
+	if (c == 101) return "RT / R2";
+	static const char *n[] = { "A / ✕", "B / ○", "X / □", "Y / △", "Back", "Guide", "Start", "L3", "R3", "LB / L1", "RB / R1", "↑", "↓", "←", "→" };
+	return c < 15 ? S(n[c]) : S("Кнопка ") + I(c);
+}
+
+bool GameData::rd() {
+	static int m = -1;
+	if (m < 0) m = RenderingServer::get_singleton()->get_current_rendering_method() == "forward_plus" ? 1 : 0;
+	return m == 1;
+}
+
+bool GameData::gfx_fx() const {
+	if (!rd()) return false;
+	return settings.fx < 0 ? eff_quality() >= 2 : settings.fx == 1;
 }
 
 int GameData::eff_quality() const {

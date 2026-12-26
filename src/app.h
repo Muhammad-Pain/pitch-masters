@@ -44,6 +44,10 @@ public:
 	static void go(const String &name, const godot::Dictionary &params = godot::Dictionary());
 	static void apply_quality();
 	static void apply_window(bool first = false);
+	void go_back() { _notification(1007); } // NOTIFICATION_WM_GO_BACK_REQUEST
+	static void restart_with(bool compat); // switch the renderer
+	bool check_renderer();
+	double alive_t = 0.0;
 	void _unhandled_key_input(const godot::Ref<godot::InputEvent> &e) override;
 	static float dyn_scale;
 	float perf_t = -4.f;

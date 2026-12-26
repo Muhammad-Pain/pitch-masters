@@ -5,7 +5,7 @@ config_version=5
 
 config/name="Pitch Masters"
 config/description="3D футбол на C++: матчи, состав, карточки, лига, патчи и PvP"
-config/version="3.6"
+config/version="3.7"
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.6", "GL Compatibility")
 config/icon="res://assets/icon/icon_512.png"
@@ -33,6 +33,7 @@ common/max_physics_steps_per_frame=12
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method.macos="forward_plus"
 gl_compatibility/driver.macos="opengl3_angle"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=1

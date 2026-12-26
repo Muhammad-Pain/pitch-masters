@@ -4,6 +4,10 @@
 #include "screens.h"
 #include "sfx.h"
 
+#include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/input_event_joypad_button.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
+#include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/scroll_container.hpp>
 #include <godot_cpp/classes/text_server.hpp>
@@ -283,69 +287,213 @@ void PMPvpScreen::build() {
 void PMSettingsScreen::_ready() {
 	VBoxContainer *v = root();
 	header(v, S("Настройки"), [] { PMApp::go("menu"); });
-	GameData &g = GameData::get();
+	tab = clampi((int)params.get("tab", 0), 0, 3);
+	tabs = kit::hbox(10);
+	v->add_child(tabs);
 	PanelContainer *p = kit::panel(kit::PANEL, 8, 24);
 	p->set_v_size_flags(SIZE_EXPAND_FILL);
 	v->add_child(p);
-	GridContainer *grid = memnew(GridContainer);
-	grid->set_columns(2);
-	grid->add_theme_constant_override("h_separation", 30);
-	grid->add_theme_constant_override("v_separation", 14);
-	p->add_child(grid);
-	auto row = [&](const char *name, Control *c) {
-		grid->add_child(kit::label(S(name), 26, kit::TEXT));
-		grid->add_child(c);
-	};
-	OptionButton *d = kit::option({ S("Лёгкий"), S("Средний"), S("Сложный") }, g.settings.difficulty, 24);
-	d->set_custom_minimum_size(Vector2(380, 54));
-	d->connect("item_selected", FnV(d, [](const Variant &i) { GameData::get().settings.difficulty = (int)i; GameData::get().save(); }));
-	row("Сложность ИИ", d);
+	ScrollContainer *sc = memnew(ScrollContainer);
+	sc->set_horizontal_scroll_mode(ScrollContainer::SCROLL_MODE_DISABLED);
+	p->add_child(sc);
+	body = kit::vbox(16);
+	body->set_h_size_flags(SIZE_EXPAND_FILL);
+	sc->add_child(body);
+	build();
+}
+
+void PMSettingsScreen::set_tab(int t) {
+	tab = clampi(t, 0, 3);
+	rebuild();
+}
+
+// the button that was pressed lives inside the list, so the list is replaced after its signal has finished
+void PMSettingsScreen::rebuild() { Fn(this, [this] { build(); }).call_deferred(); }
+
+void PMSettingsScreen::build() {
+	for (Node *n : { (Node *)tabs, (Node *)body })
+		while (n->get_child_count() > 0) {
+			Node *c = n->get_child(0);
+			n->remove_child(c);
+			c->queue_free();
+		}
+	const char *names[4] = { "Игра", "Управление", "Графика", "Клуб и патчи" };
+	for (int i = 0; i < 4; i++) {
+		Button *b = kit::button(S(names[i]), i == tab ? kit::BLUE : kit::PANEL2, 24, Vector2(210, 54));
+		b->connect("pressed", Fn(b, [this, i] { set_tab(i); }));
+		tabs->add_child(b);
+	}
+	if (tab == 0) tab_game();
+	else if (tab == 1) tab_controls();
+	else if (tab == 2) tab_graphics();
+	else tab_club();
+}
+
+GridContainer *PMSettingsScreen::grid() {
+	GridContainer *g = memnew(GridContainer);
+	g->set_columns(2);
+	g->add_theme_constant_override("h_separation", 30);
+	g->add_theme_constant_override("v_separation", 12);
+	body->add_child(g);
+	return g;
+}
+
+void PMSettingsScreen::row(GridContainer *g, const String &name, Control *c) {
+	Label *l = kit::label(name, 25, kit::TEXT);
+	l->set_custom_minimum_size(Vector2(380, 0));
+	g->add_child(l);
+	g->add_child(c);
+}
+
+void PMSettingsScreen::choice(GridContainer *g, const String &name, const std::vector<String> &items, int sel, std::function<void(int)> f) {
+	OptionButton *o = kit::option(items, clampi(sel, 0, (int)items.size() - 1), 23);
+	o->set_custom_minimum_size(Vector2(420, 52));
+	o->connect("item_selected", FnV(o, [f](const Variant &i) {
+		f((int)i);
+		GameData::get().save();
+	}));
+	row(g, name, o);
+}
+
+void PMSettingsScreen::tab_game() {
+	Settings &st = GameData::get().settings;
+	GridContainer *g = grid();
+	choice(g, S("Сложность ИИ"), { S("Лёгкий"), S("Средний"), S("Сложный") }, st.difficulty, [&st](int i) { st.difficulty = i; });
 	std::vector<String> mt;
 	int msel = 0;
 	for (size_t i = 0; i < GameData::minutes_options().size(); i++) {
 		mt.push_back(I(GameData::minutes_options()[i]) + S(" мин"));
-		if (GameData::minutes_options()[i] == g.settings.minutes) msel = (int)i;
+		if (GameData::minutes_options()[i] == st.minutes) msel = (int)i;
 	}
-	OptionButton *mo = kit::option(mt, msel, 24);
-	mo->connect("item_selected", FnV(mo, [](const Variant &i) { GameData::get().settings.minutes = GameData::minutes_options()[(int)i]; GameData::get().save(); }));
-	row("Длительность матча", mo);
-	OptionButton *co = kit::option({ S("Широкая"), S("Близкая") }, g.settings.camera, 24);
-	co->connect("item_selected", FnV(co, [](const Variant &i) { GameData::get().settings.camera = (int)i; GameData::get().save(); }));
-	row("Камера", co);
-	OptionButton *so = kit::option({ S("Выкл"), S("Вкл") }, g.settings.sound ? 1 : 0, 24);
-	so->connect("item_selected", FnV(so, [](const Variant &i) { GameData::get().settings.sound = (int)i == 1; GameData::get().save(); }));
-	row("Звук", so);
-	OptionButton *ro = kit::option({ S("Выкл"), S("Вкл") }, g.settings.replays ? 1 : 0, 24);
-	ro->connect("item_selected", FnV(ro, [](const Variant &i) { GameData::get().settings.replays = (int)i == 1; GameData::get().save(); }));
-	row("Повтор гола", ro);
-	OptionButton *ctl = kit::option({ S("Кнопки"), S("Кнопки + жесты"), S("Жесты (пальцем)") }, g.settings.controls, 24);
-	ctl->connect("item_selected", FnV(ctl, [](const Variant &i) { GameData::get().settings.controls = (int)i; GameData::get().save(); }));
-	if (GameData::desktop_ui()) {
-		ctl->queue_free();
-		OptionButton *fs = kit::option({ S("Окно"), S("Полный экран") }, g.settings.fullscreen ? 1 : 0, 24);
-		fs->connect("item_selected", FnV(fs, [](const Variant &i) {
-			GameData::get().settings.fullscreen = (int)i == 1;
-			GameData::get().save();
+	choice(g, S("Длительность матча"), mt, msel, [&st](int i) { st.minutes = GameData::minutes_options()[i]; });
+	choice(g, S("Погода"), { S("Ясно"), S("Дождь"), S("Меняется") }, st.weather, [&st](int i) { st.weather = i; });
+	choice(g, S("Камера"), { S("Широкая"), S("Близкая") }, st.camera, [&st](int i) { st.camera = i; });
+	choice(g, S("Вступление и составы"), { S("Выкл"), S("Вкл") }, st.intro, [&st](int i) { st.intro = i == 1; });
+	choice(g, S("Повтор гола"), { S("Выкл"), S("Вкл") }, st.replays, [&st](int i) { st.replays = i == 1; });
+	choice(g, S("Звук"), { S("Выкл"), S("Вкл") }, st.sound, [&st](int i) { st.sound = i == 1; });
+}
+
+void PMSettingsScreen::tab_controls() {
+	Settings &st = GameData::get().settings;
+	bool desk = GameData::desktop_ui();
+	TypedArray<int> pads = Input::get_singleton()->get_connected_joypads();
+	String pn = pads.is_empty() ? S("Геймпад не подключён. Подключите его по Bluetooth или USB, игра увидит его сама.")
+								: S("Геймпад: ") + Input::get_singleton()->get_joy_name(pads[0]);
+	Label *pl = kit::label(pn, 20, pads.is_empty() ? kit::MUTED : kit::LIME);
+	pl->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	body->add_child(pl);
+	if (!desk) {
+		GridContainer *g = grid();
+		choice(g, S("Управление на экране"), { S("Кнопки"), S("Кнопки + жесты"), S("Жесты (пальцем)") }, st.controls, [&st](int i) { st.controls = i; });
+		choice(g, S("Размер кнопок"), { S("Маленькие"), S("Обычные"), S("Большие") }, st.btn_size, [&st](int i) { st.btn_size = i; });
+		choice(g, S("Видимость кнопок"), { S("Прозрачные"), S("Обычные"), S("Яркие") }, st.btn_alpha, [&st](int i) { st.btn_alpha = i; });
+		choice(g, S("Джойстик"), { S("Под пальцем"), S("На одном месте") }, st.joy_fixed, [&st](int i) { st.joy_fixed = i == 1; });
+	}
+	GridContainer *t = memnew(GridContainer);
+	t->set_columns(desk ? 3 : 2);
+	t->add_theme_constant_override("h_separation", 18);
+	t->add_theme_constant_override("v_separation", 8);
+	body->add_child(t);
+	t->add_child(kit::label(S("Действие"), 19, kit::MUTED));
+	if (desk) t->add_child(kit::label(S("Клавиатура"), 19, kit::MUTED, HORIZONTAL_ALIGNMENT_CENTER));
+	t->add_child(kit::label(S("Геймпад"), 19, kit::MUTED, HORIZONTAL_ALIGNMENT_CENTER));
+	for (int a = 0; a < (desk ? (int)ACT_N : (int)ACT_UP); a++) {
+		Label *l = kit::label(act_name(a), 23, kit::TEXT);
+		l->set_custom_minimum_size(Vector2(400, 0));
+		t->add_child(l);
+		if (desk) {
+			Button *k = kit::button(key_label(st.keys[a]), kit::PANEL2, 21, Vector2(230, 46));
+			k->connect("pressed", Fn(k, [this, a] { ask(a, false); }));
+			t->add_child(k);
+		}
+		if (a < ACT_UP) {
+			Button *p = kit::button(pad_label(st.pads[a]), kit::PANEL2, 21, Vector2(230, 46));
+			p->connect("pressed", Fn(p, [this, a] { ask(a, true); }));
+			t->add_child(p);
+		} else {
+			t->add_child(kit::label(S("левый стик"), 20, kit::MUTED, HORIZONTAL_ALIGNMENT_CENTER));
+		}
+	}
+	GridContainer *g2 = grid();
+	choice(g2, S("Вибрация геймпада"), { S("Выкл"), S("Вкл") }, st.vibrate, [&st](int i) { st.vibrate = i == 1; });
+	Button *def = kit::button(S("Вернуть стандартные кнопки"), kit::PANEL2, 21, Vector2(420, 52));
+	def->connect("pressed", Fn(def, [this] {
+		GameData::get().settings.default_controls();
+		GameData::get().save();
+		rebuild();
+	}));
+	row(g2, S("Сброс"), def);
+	Label *help = kit::label(desk ? S("Стрелки тоже двигают игрока, Shift — тоже рывок. Правый стик геймпада — финт. В меню: стрелки или крестовина, Enter или A — выбрать, Esc или B — назад.")
+								  : S("УДАР — держите для силы, свайп вверх — кручёный. Свайп вверх по ПАС — навес. Свайп по РЫВОК — финт. Геймпад по Bluetooth тоже работает, правый стик — финт."), 19, kit::MUTED);
+	help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	body->add_child(help);
+}
+
+void PMSettingsScreen::tab_graphics() {
+	Settings &st = GameData::get().settings;
+	bool desk = GameData::desktop_ui(), rd = GameData::rd();
+	GridContainer *g = grid();
+	const char *qn[4] = { "Низкая", "Средняя", "Высокая", "Ультра" };
+	int keep = st.quality;
+	st.quality = -1;
+	int aq = GameData::get().eff_quality();
+	st.quality = keep;
+	choice(g, S("Качество"), { S("Авто: ") + S(qn[aq]), S(qn[0]), S(qn[1]), S(qn[2]), S(qn[3]) }, st.quality + 1, [this, &st](int i) {
+		st.quality = i - 1;
+		PMApp::dyn_scale = 1.f;
+		PMApp::apply_quality();
+		PMApp::singleton->rebuild_backdrop();
+	});
+	static const int fv[4] = { 30, 60, 120, 0 };
+	int fs = 1;
+	for (int i = 0; i < 4; i++)
+		if (fv[i] == st.fps) fs = i;
+	choice(g, S("Кадры в секунду (FPS)"), { "30 FPS", "60 FPS", "120 FPS", S("Без ограничения") }, fs, [&st](int i) {
+		st.fps = fv[i];
+		PMApp::apply_quality();
+	});
+	choice(g, S("Показывать FPS"), { S("Нет"), S("Да") }, st.show_fps, [&st](int i) { st.show_fps = i == 1; });
+	static const int sv[5] = { 0, 50, 67, 80, 100 };
+	int ss = 0;
+	for (int i = 0; i < 5; i++)
+		if (sv[i] == st.sharp) ss = i;
+	choice(g, S("Чёткость 3D"), { S("Авто"), "50%", "67%", "80%", S("100% (максимум)") }, ss, [&st](int i) {
+		st.sharp = sv[i];
+		PMApp::dyn_scale = 1.f;
+		PMApp::apply_quality();
+	});
+	if (rd)
+		choice(g, S("Эффекты света, 3D-трава и трибуны"), { S("Авто"), S("Выкл (быстрее)"), S("Вкл") }, st.fx < 0 ? 0 : st.fx + 1, [&st](int i) {
+			st.fx = i - 1;
+			PMApp::singleton->rebuild_backdrop();
+		});
+	if (desk) {
+		choice(g, S("Экран (клавиша F)"), { S("Окно"), S("Полный экран") }, st.fullscreen, [&st](int i) {
+			st.fullscreen = i == 1;
 			PMApp::apply_window();
-		}));
-		row("Экран (клавиша F)", fs);
-	} else {
-		row("Управление", ctl);
+		});
+		choice(g, S("Вертикальная синхронизация"), { S("Выкл"), S("Вкл") }, st.vsync, [&st](int i) {
+			st.vsync = i == 1;
+			PMApp::apply_quality();
+		});
 	}
-	OptionButton *qo = kit::option({ S("Авто"), S("Низкая"), S("Средняя"), S("Высокая"), S("Ультра") }, g.settings.quality + 1, 24);
-	qo->connect("item_selected", FnV(qo, [](const Variant &i) {
-		GameData::get().settings.quality = (int)i - 1;
-		GameData::get().save();
-		PMApp::apply_quality();
-	}));
-	row("Графика", qo);
-	OptionButton *fo = kit::option({ S("30 кадров"), S("60 кадров") }, g.settings.fps == 30 ? 0 : 1, 24);
-	fo->connect("item_selected", FnV(fo, [](const Variant &i) {
-		GameData::get().settings.fps = (int)i == 0 ? 30 : 60;
-		GameData::get().save();
-		PMApp::apply_quality();
-	}));
-	row("Частота", fo);
+	if (OS::get_singleton()->has_feature("macos"))
+		choice(g, S("Движок графики"), { S("Metal (красивый)"), S("Простой (быстрый)") }, rd ? 0 : 1, [&st](int i) {
+			bool c = i == 1;
+			if (c == !GameData::rd()) return;
+			st.compat = c;
+			GameData::get().save();
+			PMApp::restart_with(c);
+		});
+	Label *help = kit::label(S("Если матч идёт медленно, игра сама немного снижает чёткость 3D. Свой процент в «Чёткость 3D» отключает это. Качество полностью меняется со следующего матча.")
+					+ (OS::get_singleton()->has_feature("macos") ? S(" Смена движка перезапускает игру.") : String()), 19, kit::MUTED);
+	help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	body->add_child(help);
+}
+
+void PMSettingsScreen::tab_club() {
+	GameData &g = GameData::get();
+	GridContainer *gr = grid();
 	HBoxContainer *nh = kit::hbox(10);
 	LineEdit *le = memnew(LineEdit);
 	le->set_text(g.team_name);
@@ -360,7 +508,7 @@ void PMSettingsScreen::_ready() {
 		kit::toast(this, S("Сохранено"));
 	}));
 	nh->add_child(save);
-	row("Название клуба", nh);
+	row(gr, S("Название клуба"), nh);
 	// ---- patches right inside settings
 	HBoxContainer *ph = kit::hbox(10);
 	Button *add = kit::button(S("Добавить файл патча"), Color::html("0891b2"), 22, Vector2(270, 54));
@@ -373,7 +521,7 @@ void PMSettingsScreen::_ready() {
 	Button *manage = kit::button(S("Управление патчами"), kit::PANEL2, 22, Vector2(250, 54));
 	manage->connect("pressed", Fn(manage, [] { PMApp::go("patches"); }));
 	ph->add_child(manage);
-	row(g.patch.active ? "Патч (активен)" : "Патч", ph);
+	row(gr, g.patch.active ? S("Патч (активен)") : S("Патч"), ph);
 	Button *reset = kit::button(S("Начать заново"), kit::RED.darkened(0.3f), 22, Vector2(260, 54));
 	reset->connect("pressed", Fn(reset, [this] {
 		VBoxContainer *m = kit::modal(this, 600);
@@ -393,10 +541,65 @@ void PMSettingsScreen::_ready() {
 		h->add_child(yes);
 		m->add_child(h);
 	}));
-	row("Прогресс", reset);
-	Label *help = kit::label(GameData::desktop_ui() ? S("Клавиатура: WASD или стрелки — бег, J — пас / смена игрока, L — разрез / помощь, I — навес, K — удар (держите для силы) / подкат, Пробел или Shift — рывок / прессинг, Q — автоигра, Esc — пауза. Геймпад: стик, A — пас, Y — разрез, X — удар, LB — навес, RT — рывок, Start — пауза.") : S("Управление: левый джойстик — бег. ПАС, РАЗРЕЗ (пас на ход), НАВЕС, УДАР (держите для силы), РЫВОК. В защите: СМЕНА, ПРЕССИНГ (держать), ОТБОР. «АВТО» — автоигра."), 20, kit::MUTED);
-	help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	v->add_child(help);
+	row(gr, S("Прогресс"), reset);
+}
+
+void PMSettingsScreen::ask(int act, bool pad) {
+	capture = act;
+	capture_pad = pad;
+	capture_trig = true; // wait until the triggers are released first
+	VBoxContainer *m = kit::modal(this, 560);
+	capture_box = m;
+	m->add_child(kit::label(act_name(act), 30, kit::TEXT, HORIZONTAL_ALIGNMENT_CENTER));
+	m->add_child(kit::label(pad ? S("Нажмите кнопку на геймпаде") : S("Нажмите клавишу"), 26, kit::LIME, HORIZONTAL_ALIGNMENT_CENTER));
+	Button *no = kit::button(S("Отмена"), kit::PANEL2, 22);
+	no->connect("pressed", Fn(no, [this] {
+		kit::close_modal(capture_box);
+		capture = -1;
+	}));
+	m->add_child(no);
+}
+
+void PMSettingsScreen::assign(int code) {
+	Settings &st = GameData::get().settings;
+	int *tb = capture_pad ? st.pads : st.keys;
+	for (int i = 0; i < ACT_N; i++)
+		if (i != capture && tb[i] == code) tb[i] = tb[capture]; // the two actions swap
+	tb[capture] = code;
+	GameData::get().save();
+	kit::close_modal(capture_box);
+	capture = -1;
+	rebuild();
+}
+
+void PMSettingsScreen::_input(const Ref<InputEvent> &e) {
+	if (capture < 0) return;
+	Ref<InputEventKey> k = e;
+	Ref<InputEventJoypadButton> j = e;
+	if (k.is_valid() && k->is_pressed() && !k->is_echo()) {
+		get_viewport()->set_input_as_handled();
+		if (capture_pad || (k->get_physical_keycode() == KEY_ESCAPE && capture != ACT_PAUSE)) {
+			kit::close_modal(capture_box);
+			capture = -1;
+		} else {
+			assign((int)k->get_physical_keycode());
+		}
+	} else if (j.is_valid() && j->is_pressed()) {
+		get_viewport()->set_input_as_handled();
+		if (capture_pad) assign((int)j->get_button_index());
+	}
+}
+
+void PMSettingsScreen::_process(double delta) {
+	PMScreen::_process(delta);
+	if (capture < 0 || !capture_pad) return;
+	Input *in = Input::get_singleton();
+	TypedArray<int> p = in->get_connected_joypads();
+	if (p.is_empty()) return;
+	float l = in->get_joy_axis(p[0], JOY_AXIS_TRIGGER_LEFT), r = in->get_joy_axis(p[0], JOY_AXIS_TRIGGER_RIGHT);
+	if (capture_trig) capture_trig = l > 0.3f || r > 0.3f;
+	else if (l > 0.6f) assign(100);
+	else if (r > 0.6f) assign(101);
 }
 
 // ================================================================== patches

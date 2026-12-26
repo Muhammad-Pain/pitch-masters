@@ -69,6 +69,12 @@ struct League {
 	std::vector<std::array<int, 4>> last;
 };
 
+// Remappable actions. Pad codes: 0..31 buttons, 100 left trigger, 101 right trigger.
+enum Act { ACT_PASS, ACT_THROUGH, ACT_LOB, ACT_SHOOT, ACT_SPRINT, ACT_FINESSE, ACT_FEINT, ACT_AUTO, ACT_PAUSE, ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT, ACT_N };
+String act_name(int a);
+String key_label(int keycode);
+String pad_label(int code);
+
 struct Settings {
 	int difficulty = 1, minutes = 6, camera = 1;
 	bool sound = true, replays = true;
@@ -76,6 +82,18 @@ struct Settings {
 	int quality = -1;  // -1 auto, 0 low, 1 medium, 2 high, 3 ultra
 	int fps = 60;
 	bool fullscreen = false; // desktop only
+	int fx = -1;       // light effects of the desktop renderer: -1 auto, 0 off, 1 on
+	int sharp = 0;     // 3D resolution: 0 auto, else percent of the window
+	bool vsync = true, show_fps = false, compat = false; // compat: simple renderer instead of Metal
+	int weather = 2;   // 0 clear, 1 rain, 2 changes from match to match
+	bool intro = true;
+	// ---- controls
+	int keys[ACT_N], pads[ACT_N];
+	bool vibrate = true;
+	int btn_size = 1, btn_alpha = 1; // touch buttons: 0 small / faint, 1 normal, 2 big / bright
+	bool joy_fixed = false;
+	Settings() { default_controls(); }
+	void default_controls();
 	String last_ip = "192.168.43.1";
 	String active_patch;
 };
@@ -185,6 +203,8 @@ public:
 	bool rename_card(int id, const String &name);
 	const Card *photo_card() const; // first card with a personal photo, if any
 	int eff_quality() const;
+	static bool rd();         // the modern renderer (Forward+: Metal / Vulkan) is running
+	bool gfx_fx() const;      // SSAO, bloom, 3D grass and crowd
 	static bool desktop_ui(); // keyboard, mouse and gamepad build (macOS, Windows)        // resolved graphics preset 0..3
 	bool is_starter(int id) const;
 	int sell_card(int id);

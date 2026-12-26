@@ -116,12 +116,31 @@ public:
 
 class PMSettingsScreen : public PMScreen {
 	GDCLASS(PMSettingsScreen, PMScreen)
+	int tab = 0, capture = -1; // capture: action that waits for a key or gamepad button
+	bool capture_pad = false, capture_trig = false;
+	godot::HBoxContainer *tabs = nullptr;
+	godot::VBoxContainer *body = nullptr;
+	godot::Control *capture_box = nullptr;
+	void build();
+	void rebuild();
+	void tab_game();
+	void tab_controls();
+	void tab_graphics();
+	void tab_club();
+	godot::GridContainer *grid();
+	void row(godot::GridContainer *g, const String &name, godot::Control *c);
+	void choice(godot::GridContainer *g, const String &name, const std::vector<String> &items, int sel, std::function<void(int)> f);
+	void ask(int act, bool pad);
+	void assign(int code);
 
 protected:
 	static void _bind_methods() {}
 
 public:
 	void _ready() override;
+	void _process(double delta) override;
+	void _input(const godot::Ref<godot::InputEvent> &e) override;
+	void set_tab(int t);
 };
 
 class PMEditScreen : public PMScreen {

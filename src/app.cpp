@@ -4,6 +4,7 @@
 #include "match/stadium.h"
 #include "match/footballer.h"
 #include "match/charlib.h"
+#include "nav.h"
 #include "net.h"
 #include "screens.h"
 #include "sfx.h"
@@ -11,6 +12,9 @@
 
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/canvas_layer.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/classes/control.hpp>
@@ -139,12 +143,20 @@ String PMApp::debug_install_example() {
 }
 
 void PMApp::go(const String &name, const Dictionary &params) {
-	if (singleton) singleton->show_screen(name, params);
+	if (!singleton) return;
+	if (name == "match" && !params.has("net_role")) {
+		Dictionary p = params.duplicate();
+		p["intro"] = true; // only matches started from the menus; tests and network games start at once
+		singleton->show_screen(name, p);
+	} else {
+		singleton->show_screen(name, params);
+	}
 }
 
 void PMApp::_ready() {
 	singleton = this;
 	GameData::get().load();
+	if (check_renderer()) return;
 	sfx = memnew(PMSfx);
 	sfx->set_name("Sfx");
 	add_child(sfx);
@@ -160,7 +172,48 @@ void PMApp::_ready() {
 	}
 	apply_quality();
 	rebuild_backdrop();
+	CanvasLayer *cl = memnew(CanvasLayer);
+	cl->set_layer(90);
+	add_child(cl);
+	cl->add_child(memnew(PMNav));
 	show_screen("title", Dictionary());
+}
+
+static const char *BOOT_FLAG = "user://renderer_start.flag";
+
+void PMApp::restart_with(bool compat) {
+	OS *os = OS::get_singleton();
+	PackedStringArray a;
+	if (compat) {
+		a.push_back("--rendering-method");
+		a.push_back("gl_compatibility");
+	}
+	a.push_back("--");
+	a.push_back("--pm-restarted");
+	os->set_restart_on_exit(true, a);
+	singleton->get_tree()->quit();
+}
+
+// The Mac starts on the Metal renderer. The simple one is used when the player asked for it, or by itself
+// when the previous start with Metal never got as far as showing a few seconds of picture.
+bool PMApp::check_renderer() {
+	if (!GameData::rd() || !OS::get_singleton()->has_feature("macos") || OS::get_singleton()->has_feature("editor")) return false;
+	GameData &g = GameData::get();
+	if (FileAccess::file_exists(BOOT_FLAG)) {
+		DirAccess::remove_absolute(BOOT_FLAG);
+		if (!g.settings.compat) {
+			g.settings.compat = true;
+			g.save();
+		}
+	}
+	bool again = OS::get_singleton()->get_cmdline_user_args().has("--pm-restarted");
+	if (g.settings.compat && !again) {
+		restart_with(true);
+		return true;
+	}
+	Ref<FileAccess> f = FileAccess::open(BOOT_FLAG, FileAccess::WRITE);
+	if (f.is_valid()) f->store_string("1");
+	return false;
 }
 
 PMApp::~PMApp() { free_hero(); }
@@ -199,9 +252,7 @@ void PMApp::_unhandled_key_input(const Ref<InputEvent> &e) {
 		g.settings.fullscreen = DisplayServer::get_singleton()->window_get_mode() != DisplayServer::WINDOW_MODE_FULLSCREEN;
 		g.save();
 		apply_window();
-	} else if (c == KEY_ESCAPE && current_name != "match" && current_name != "menu" && current_name != "title") {
-		_notification(NOTIFICATION_WM_GO_BACK_REQUEST);
-	} else if (current_name == "title" && (c == KEY_ENTER || c == KEY_SPACE)) {
+	} else if (current_name == "title" && c == KEY_SPACE) {
 		PMSfx::p("whistle", -8.f);
 		go("menu");
 	}
@@ -215,15 +266,27 @@ void PMApp::apply_quality() {
 	Viewport *vp = singleton->get_viewport();
 	// 3D is rendered at a fixed number of lines (menus stay at the native resolution)
 	const float lines[4] = { 540.f, 720.f, 960.f, 1260.f };
-	float win_h = (float)std::min(DisplayServer::get_singleton()->window_get_size().x, DisplayServer::get_singleton()->window_get_size().y);
-	float scale3d = clampf(lines[q] / std::max(win_h, 1.f), 0.35f, 1.f) * dyn_scale;
 	const float lod[4] = { 6.f, 3.f, 1.5f, 0.75f };
+	DisplayServer *ds = DisplayServer::get_singleton();
+	float win_h = (float)std::min(ds->window_get_size().x, ds->window_get_size().y);
+	float scale3d = clampf(lines[q] / std::max(win_h, 1.f), 0.35f, 1.f) * dyn_scale;
+	if (g.settings.sharp > 0) scale3d = g.settings.sharp / 100.f; // chosen by hand
+	bool rd = GameData::rd();
+	vp->set_scaling_3d_mode(rd && scale3d < 0.99f ? Viewport::SCALING_3D_MODE_FSR : Viewport::SCALING_3D_MODE_BILINEAR);
 	vp->set_scaling_3d_scale(scale3d);
+	if (ds->get_name() != "headless") {
+		DisplayServer::VSyncMode vs = g.settings.vsync ? DisplayServer::VSYNC_ENABLED : DisplayServer::VSYNC_DISABLED;
+		if (ds->window_get_vsync_mode() != vs) ds->window_set_vsync_mode(vs);
+	}
 	bool soft = RenderingServer::get_singleton()->get_video_adapter_name().contains("llvmpipe"); // test machines without a GPU
 	vp->set_anisotropic_filtering_level(soft ? Viewport::ANISOTROPY_DISABLED : q >= 2 ? Viewport::ANISOTROPY_8X : (q == 1 ? Viewport::ANISOTROPY_4X : Viewport::ANISOTROPY_2X));
 	vp->set_msaa_3d(q >= 3 ? Viewport::MSAA_4X : (q == 2 ? Viewport::MSAA_2X : Viewport::MSAA_DISABLED));
+	if (rd) {
+		vp->set_screen_space_aa(q >= 2 ? Viewport::SCREEN_SPACE_AA_FXAA : Viewport::SCREEN_SPACE_AA_DISABLED);
+		RenderingServer::get_singleton()->directional_soft_shadow_filter_set_quality(q >= 3 ? RenderingServer::SHADOW_QUALITY_SOFT_MEDIUM : RenderingServer::SHADOW_QUALITY_SOFT_LOW);
+	}
 	vp->set_mesh_lod_threshold(lod[q]);
-	RenderingServer::get_singleton()->directional_shadow_atlas_set_size(q >= 2 ? 4096 : 2048, true);
+	RenderingServer::get_singleton()->directional_shadow_atlas_set_size(rd ? (q >= 3 ? 8192 : 4096) : (q >= 2 ? 4096 : 2048), true);
 }
 
 void PMApp::free_hero() {
@@ -281,13 +344,13 @@ void PMApp::build_showcase() {
 	key->set_position(Vector3(-2.5f, 5.5f, 4.5f));
 	showcase->add_child(key);
 	key->look_at(Vector3(0, 1.0f, 0), Vector3(0, 1, 0));
-	key->set_param(Light3D::PARAM_ENERGY, 0.55f);
+	key->set_param(Light3D::PARAM_ENERGY, GameData::rd() ? 2.6f : 0.55f);
 	key->set_param(Light3D::PARAM_RANGE, 14.f);
 	key->set_param(Light3D::PARAM_SPOT_ANGLE, 28.f);
 	key->set_color(Color(1.f, 0.96f, 0.9f));
 	OmniLight3D *rim = memnew(OmniLight3D);
 	rim->set_position(Vector3(1.8f, 2.2f, -1.8f));
-	rim->set_param(Light3D::PARAM_ENERGY, 0.8f);
+	rim->set_param(Light3D::PARAM_ENERGY, GameData::rd() ? 1.8f : 0.8f);
 	rim->set_param(Light3D::PARAM_RANGE, 6.f);
 	rim->set_color(Color(0.35f, 0.8f, 1.f));
 	showcase->add_child(rim);
@@ -364,14 +427,21 @@ void PMApp::show_screen(const String &name, const Dictionary &params) {
 }
 
 void PMApp::_process(double delta) {
+	if (alive_t >= 0.0) {
+		alive_t += delta;
+		if (alive_t > 4.0) {
+			alive_t = -1.0;
+			if (FileAccess::file_exists(BOOT_FLAG)) DirAccess::remove_absolute(BOOT_FLAG);
+		}
+	}
 	// keep the game smooth: if a match runs slowly, lower only the 3D resolution, step by step
 	bool in_match = Object::cast_to<PMMatch>(get_current()) != nullptr;
 	if (in_match && delta > 0.0 && delta < 0.5) {
 		perf_t += (float)delta;
 		perf_n++;
 		if (perf_t > 3.f) {
-			float fps = perf_n / perf_t, want = GameData::get().settings.fps == 30 ? 26.f : 42.f;
-			if (fps < want && dyn_scale > 0.62f && (OS::get_singleton()->has_feature("mobile") || OS::get_singleton()->has_feature("macos"))) {
+			float fps = perf_n / perf_t, want = GameData::get().settings.fps == 30 ? 26.f : 46.f;
+			if (fps < want && dyn_scale > 0.62f && GameData::get().settings.sharp == 0 && (OS::get_singleton()->has_feature("mobile") || OS::get_singleton()->has_feature("macos"))) {
 				dyn_scale *= 0.88f;
 				apply_quality();
 			}
@@ -384,6 +454,7 @@ void PMApp::_process(double delta) {
 	}
 	if (!backdrop || !backdrop->is_visible() || !bd_cam) return;
 	bd_t += delta * 0.05;
+	stadium::follow(backdrop);
 	float a = (float)bd_t;
 	if (hero && showcase && showcase->is_visible()) {
 		hero_t += (float)delta;
@@ -417,6 +488,7 @@ void PMApp::_process(double delta) {
 }
 
 void PMApp::_notification(int p_what) {
+	if (p_what == NOTIFICATION_WM_CLOSE_REQUEST && FileAccess::file_exists(BOOT_FLAG)) DirAccess::remove_absolute(BOOT_FLAG);
 	if (p_what == NOTIFICATION_WM_GO_BACK_REQUEST) {
 		PMScreen *sc = Object::cast_to<PMScreen>(current);
 		if (sc) {
