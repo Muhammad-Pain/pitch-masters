@@ -214,6 +214,9 @@ jobs:
           screencapture -x shots/app.png || true
           if kill -0 $P 2>/dev/null; then echo "APP RUNS"; kill $P; else echo "APP STOPPED"; cat shots/app.log; exit 1; fi
           cat shots/app.log | head -40
+          for f in app desk_menu desk_match desk_pause; do
+            sips -s format jpeg -s formatOptions 70 -Z 900 shots/$f.png --out shots/$f.jpg > /dev/null && echo "IMG $f $(base64 -i shots/$f.jpg | tr -d '\n')"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -228,6 +231,7 @@ jobs:
 
   release:
     needs: [apk, mac]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
