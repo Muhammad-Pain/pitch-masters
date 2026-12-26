@@ -1,5 +1,6 @@
 #include "game_data.h"
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 
@@ -281,7 +282,7 @@ Dictionary GameData::to_dict() const {
 	st["sound"] = settings.sound; st["last_ip"] = settings.last_ip; st["active_patch"] = settings.active_patch;
 	st["replays"] = settings.replays;
 	st["cam_v3"] = true;
-	st["controls"] = settings.controls; st["quality"] = settings.quality; st["fps"] = settings.fps;
+	st["controls"] = settings.controls; st["quality"] = settings.quality; st["fps"] = settings.fps; st["fullscreen"] = settings.fullscreen;
 	d["settings"] = st;
 	Dictionary dy;
 	dy["date"] = daily.date; dy["last_login"] = daily.last_login; dy["streak"] = daily.streak; dy["reward_claimed"] = daily.reward_claimed;
@@ -363,6 +364,7 @@ void GameData::from_dict(const Dictionary &d) {
 	settings.controls = di(st, "controls", 0, 0, 2);
 	settings.quality = di(st, "quality", -1, -1, 3);
 	settings.fps = (int)st.get("fps", 60) == 30 ? 30 : 60;
+	settings.fullscreen = (bool)st.get("fullscreen", false);
 	edits = d.get("edits", Dictionary());
 	if (edits.size() > 64) edits = Dictionary();
 	Dictionary dy = d.get("daily", Dictionary());
@@ -974,8 +976,15 @@ bool GameData::rename_card(int id, const String &n0) {
 	return true;
 }
 
+bool GameData::desktop_ui() {
+	OS *os = OS::get_singleton();
+	return os->has_feature("macos") || os->has_feature("windows") || !os->get_environment("PM_DESK").is_empty();
+}
+
 int GameData::eff_quality() const {
 	if (settings.quality >= 0) return settings.quality;
+	// Apple Silicon Macs start on "ultra"; the match lowers the 3D resolution by itself if it is too much
+	if (OS::get_singleton()->has_feature("macos") && RenderingServer::get_singleton()->get_video_adapter_name().contains("Apple M")) return 3;
 	// auto: phones with 6 GB of memory or more (and desktops) get "high", 4 GB "medium", weaker ones "low"
 	if (!OS::get_singleton()->has_feature("mobile")) return 2;
 	static int cached = -1;

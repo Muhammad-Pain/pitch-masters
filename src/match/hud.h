@@ -4,6 +4,7 @@
 #include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/font.hpp>
 #include <godot_cpp/classes/input_event.hpp>
+#include <godot_cpp/classes/v_box_container.hpp>
 
 #include <map>
 
@@ -33,6 +34,13 @@ class PMHud : public godot::Control {
 	Vector2 pass_from;
 	void fire_pass(bool lob);
 	bool tpress_on = false;
+	bool desk = false, pad_used = false; // desktop build: keys are shown on the buttons
+	float hint_t = 14.f;
+	std::map<String, bool> key_on;
+	godot::VBoxContainer *overlay_box = nullptr;
+	void close_overlay();
+	void key_action(const String &name, bool on);
+	void pad_button(int b, bool on);
 	int controls = 1; // 0 buttons, 1 buttons + gestures, 2 gestures only
 	int ges_index = -1;
 	Vector2 ges_start, ges_cur;

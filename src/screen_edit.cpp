@@ -32,7 +32,7 @@ void PMEditScreen::on_back() {
 void PMEditScreen::_ready() {
 	VBoxContainer *v = root();
 	header(v, S("Редактор"), [this] { on_back(); });
-	Label *info = kit::label(S("Назовите клубы и игроков как хотите — изменения хранятся только на вашем телефоне."), 17, kit::MUTED);
+	Label *info = kit::label(S("Назовите клубы и игроков как хотите — изменения хранятся только на этом устройстве."), 17, kit::MUTED);
 	info->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	v->add_child(info);
 	HBoxContainer *h = kit::hbox(14);

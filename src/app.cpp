@@ -11,6 +11,8 @@
 
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
+#include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/engine.hpp>
@@ -150,6 +152,10 @@ void PMApp::_ready() {
 	add_child(net);
 	net->on_start_match = [](const Dictionary &p) { PMApp::go("match", p); };
 	get_viewport()->set_embedding_subwindows(true);
+	if (GameData::desktop_ui()) {
+		apply_window(true);
+		get_viewport()->connect("size_changed", Fn(this, [] { PMApp::apply_quality(); }));
+	}
 	apply_quality();
 	rebuild_backdrop();
 	show_screen("title", Dictionary());
@@ -158,6 +164,44 @@ void PMApp::_ready() {
 PMApp::~PMApp() { free_hero(); }
 
 float PMApp::dyn_scale = 1.f;
+
+void PMApp::apply_window(bool first) {
+	if (!GameData::desktop_ui()) return;
+	DisplayServer *ds = DisplayServer::get_singleton();
+	bool full = GameData::get().settings.fullscreen;
+	if (full) {
+		ds->window_set_mode(DisplayServer::WINDOW_MODE_FULLSCREEN);
+		return;
+	}
+	if (ds->window_get_mode() == DisplayServer::WINDOW_MODE_FULLSCREEN) ds->window_set_mode(DisplayServer::WINDOW_MODE_WINDOWED);
+	if (!first) return;
+	// sizes are in real pixels, so on Retina screens the default 1280x720 would be a tiny window
+	Rect2i area = ds->screen_get_usable_rect(ds->window_get_current_screen());
+	if (area.size.x < 640 || area.size.y < 480) return;
+	Vector2i sz(area.size.x * 9 / 10, area.size.y * 9 / 10);
+	if (sz.x * 9 > sz.y * 16) sz.x = sz.y * 16 / 9;
+	else sz.y = sz.x * 9 / 16;
+	ds->window_set_min_size(Vector2i(sz.x / 3, sz.y / 3));
+	ds->window_set_size(sz);
+	ds->window_set_position(area.position + (area.size - sz) / 2);
+}
+
+void PMApp::_unhandled_key_input(const Ref<InputEvent> &e) {
+	Ref<InputEventKey> k = e;
+	if (!GameData::desktop_ui() || k.is_null() || !k->is_pressed() || k->is_echo()) return;
+	Key c = k->get_physical_keycode();
+	if (c == KEY_F11 || c == KEY_F) {
+		GameData &g = GameData::get();
+		g.settings.fullscreen = DisplayServer::get_singleton()->window_get_mode() != DisplayServer::WINDOW_MODE_FULLSCREEN;
+		g.save();
+		apply_window();
+	} else if (c == KEY_ESCAPE && current_name != "match" && current_name != "menu" && current_name != "title") {
+		_notification(NOTIFICATION_WM_GO_BACK_REQUEST);
+	} else if (current_name == "title" && (c == KEY_ENTER || c == KEY_SPACE)) {
+		PMSfx::p("whistle", -8.f);
+		go("menu");
+	}
+}
 
 void PMApp::apply_quality() {
 	if (!singleton || !singleton->is_inside_tree()) return;
@@ -323,7 +367,7 @@ void PMApp::_process(double delta) {
 		perf_n++;
 		if (perf_t > 3.f) {
 			float fps = perf_n / perf_t, want = GameData::get().settings.fps == 30 ? 26.f : 42.f;
-			if (fps < want && dyn_scale > 0.62f && OS::get_singleton()->has_feature("mobile")) {
+			if (fps < want && dyn_scale > 0.62f && (OS::get_singleton()->has_feature("mobile") || OS::get_singleton()->has_feature("macos"))) {
 				dyn_scale *= 0.88f;
 				apply_quality();
 			}

@@ -75,6 +75,7 @@ struct Settings {
 	int controls = 0;  // 0 buttons, 1 buttons + gestures, 2 gestures (flick)
 	int quality = -1;  // -1 auto, 0 low, 1 medium, 2 high, 3 ultra
 	int fps = 60;
+	bool fullscreen = false; // desktop only
 	String last_ip = "192.168.43.1";
 	String active_patch;
 };
@@ -183,7 +184,8 @@ public:
 	void set_card_photo(int id, const String &path);
 	bool rename_card(int id, const String &name);
 	const Card *photo_card() const; // first card with a personal photo, if any
-	int eff_quality() const;        // resolved graphics preset 0..3
+	int eff_quality() const;
+	static bool desktop_ui(); // keyboard, mouse and gamepad build (macOS, Windows)        // resolved graphics preset 0..3
 	bool is_starter(int id) const;
 	int sell_card(int id);
 	std::vector<Card> open_pack(const String &id);

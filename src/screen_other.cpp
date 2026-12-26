@@ -176,7 +176,7 @@ void PMPvpScreen::build() {
 	status = nullptr;
 	PMNet *net = PMNet::singleton;
 	if (!net->active && mode == "host") mode = "";
-	Label *info = kit::label(S("Оба телефона должны быть в одной Wi-Fi сети (или включите точку доступа на одном и подключите второй)."), 22, kit::MUTED);
+	Label *info = kit::label(S("Оба устройства (телефон или Mac) должны быть в одной Wi-Fi сети (или включите точку доступа на одном и подключите второй)."), 22, kit::MUTED);
 	info->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	body->add_child(info);
 	if (mode.is_empty()) {
@@ -320,7 +320,18 @@ void PMSettingsScreen::_ready() {
 	row("Повтор гола", ro);
 	OptionButton *ctl = kit::option({ S("Кнопки"), S("Кнопки + жесты"), S("Жесты (пальцем)") }, g.settings.controls, 24);
 	ctl->connect("item_selected", FnV(ctl, [](const Variant &i) { GameData::get().settings.controls = (int)i; GameData::get().save(); }));
-	row("Управление", ctl);
+	if (GameData::desktop_ui()) {
+		ctl->queue_free();
+		OptionButton *fs = kit::option({ S("Окно"), S("Полный экран") }, g.settings.fullscreen ? 1 : 0, 24);
+		fs->connect("item_selected", FnV(fs, [](const Variant &i) {
+			GameData::get().settings.fullscreen = (int)i == 1;
+			GameData::get().save();
+			PMApp::apply_window();
+		}));
+		row("Экран (клавиша F)", fs);
+	} else {
+		row("Управление", ctl);
+	}
 	OptionButton *qo = kit::option({ S("Авто"), S("Низкая"), S("Средняя"), S("Высокая"), S("Ультра") }, g.settings.quality + 1, 24);
 	qo->connect("item_selected", FnV(qo, [](const Variant &i) {
 		GameData::get().settings.quality = (int)i - 1;
@@ -383,7 +394,7 @@ void PMSettingsScreen::_ready() {
 		m->add_child(h);
 	}));
 	row("Прогресс", reset);
-	Label *help = kit::label(S("Управление: левый джойстик — бег. ПАС, РАЗРЕЗ (пас на ход), НАВЕС, УДАР (держите для силы), РЫВОК. В защите: СМЕНА, ПРЕССИНГ (держать), ОТБОР. «АВТО» — автоигра."), 20, kit::MUTED);
+	Label *help = kit::label(GameData::desktop_ui() ? S("Клавиатура: WASD или стрелки — бег, J — пас / смена игрока, L — разрез / помощь, I — навес, K — удар (держите для силы) / подкат, Пробел или Shift — рывок / прессинг, Q — автоигра, Esc — пауза. Геймпад: стик, A — пас, Y — разрез, X — удар, LB — навес, RT — рывок, Start — пауза.") : S("Управление: левый джойстик — бег. ПАС, РАЗРЕЗ (пас на ход), НАВЕС, УДАР (держите для силы), РЫВОК. В защите: СМЕНА, ПРЕССИНГ (держать), ОТБОР. «АВТО» — автоигра."), 20, kit::MUTED);
 	help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	v->add_child(help);
 }

@@ -2,6 +2,7 @@
 #include "util.h"
 
 #include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/node.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/texture_rect.hpp>
@@ -42,6 +43,8 @@ public:
 
 	static void go(const String &name, const godot::Dictionary &params = godot::Dictionary());
 	static void apply_quality();
+	static void apply_window(bool first = false);
+	void _unhandled_key_input(const godot::Ref<godot::InputEvent> &e) override;
 	static float dyn_scale;
 	float perf_t = -4.f;
 	int perf_n = 0;

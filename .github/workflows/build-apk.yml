@@ -1,4 +1,4 @@
-name: Build APK
+name: Build APK and Mac app
 
 on:
   push:
@@ -136,13 +136,116 @@ jobs:
           name: PitchMasters-apk
           path: build/PitchMasters.apk
 
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SCons
+        run: pip install scons
+
+      - name: Fetch godot-cpp
+        run: |
+          git init godot-cpp
+          git -C godot-cpp fetch --depth 1 https://github.com/godotengine/godot-cpp "$GODOT_CPP_COMMIT"
+          git -C godot-cpp checkout FETCH_HEAD
+
+      - name: Cache godot-cpp build
+        uses: actions/cache@v4
+        with:
+          path: godot-cpp/bin
+          key: godot-cpp-mac-${{ env.GODOT_CPP_COMMIT }}-v1
+
+      - name: Build C++ (universal release for the app, debug for the editor)
+        run: |
+          J=$(sysctl -n hw.ncpu)
+          scons platform=macos arch=universal target=template_release macos_deployment_target=11.0 -j$J
+          scons platform=macos arch=arm64 target=template_debug macos_deployment_target=11.0 -j$J
+          mv game/bin/libpitchmasters.macos.template_debug.arm64.dylib game/bin/libpitchmasters.macos.template_debug.universal.dylib
+          file game/bin/*.dylib
+
+      - name: Cache Godot and the macOS template
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/godot-dl
+          key: godot-mac-${{ env.GODOT_VERSION }}-v1
+
+      - name: Download Godot and the macOS template
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot-dl && cd ~/godot-dl
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          curl -fsSL -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -oqj templates.tpz templates/macos.zip templates/version.txt
+          rm templates.tpz
+
+      - name: Export the app
+        run: |
+          cd ~/godot-dl && unzip -oq godot.zip -d ~/godot
+          tdir="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$tdir" && cp macos.zip version.txt "$tdir/"
+          cd "$GITHUB_WORKSPACE/game"
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          $G --headless --import --path . || true
+          mkdir -p ../build
+          $G --headless --path . --export-release "macOS" "../build/Pitch Masters.app"
+          cd ../build
+          codesign --force --deep --sign - "Pitch Masters.app"
+          codesign --verify --deep --strict --verbose=2 "Pitch Masters.app"
+          ditto -c -k --keepParent "Pitch Masters.app" PitchMasters-Mac.zip
+          ls -la . "Pitch Masters.app/Contents/MacOS" "Pitch Masters.app/Contents/Frameworks"
+
+      - name: Check on a real Mac (keyboard match, then the exported app)
+        run: |
+          mkdir -p shots
+          G=~/godot/Godot.app/Contents/MacOS/Godot
+          PM_OUT="$PWD/shots" perl -e 'alarm 420; exec @ARGV' $G --path game res://tests/desk.tscn > shots/desk.log 2>&1 || echo "::warning::desk test exit code $?"
+          cat shots/desk.log | head -80
+          "build/Pitch Masters.app/Contents/MacOS/Pitch Masters" > shots/app.log 2>&1 &
+          P=$!
+          sleep 40
+          screencapture -x shots/app.png || true
+          if kill -0 $P 2>/dev/null; then echo "APP RUNS"; kill $P; else echo "APP STOPPED"; cat shots/app.log; exit 1; fi
+          cat shots/app.log | head -40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-check
+          path: shots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PitchMasters-mac
+          path: build/PitchMasters-Mac.zip
+
+  release:
+    needs: [apk, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: PitchMasters-*
+          path: build
+          merge-multiple: true
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Pitch Masters — сборка ${{ github.run_number }}
           body: |
-            APK собран автоматически из коммита ${{ github.sha }}.
-            Скачайте **PitchMasters.apk** ниже и установите на телефон (Android 7+).
-          files: build/PitchMasters.apk
+            Собрано автоматически из коммита ${{ github.sha }}.
+            - **PitchMasters.apk** — телефон Android 7+.
+            - **PitchMasters-Mac.zip** — Mac (Apple Silicon и Intel, macOS 11+). Первый запуск: Системные настройки → Конфиденциальность и безопасность → «Всё равно открыть».
+          files: |
+            build/PitchMasters.apk
+            build/PitchMasters-Mac.zip
           make_latest: true

@@ -91,7 +91,7 @@ void PMTitle::_ready() {
 	v->add_child(gap);
 	press = kit::label(S("НАЖМИТЕ, ЧТОБЫ НАЧАТЬ"), 34, Color(1, 1, 1), HORIZONTAL_ALIGNMENT_CENTER);
 	v->add_child(press);
-	Label *ver = kit::label(S("v3.5 • C++"), 18, kit::MUTED, HORIZONTAL_ALIGNMENT_RIGHT);
+	Label *ver = kit::label(S("v3.6 • C++"), 18, kit::MUTED, HORIZONTAL_ALIGNMENT_RIGHT);
 	add_child(ver);
 	ver->set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT);
 	ver->set_position(ver->get_position() + Vector2(-24, -16));
@@ -505,7 +505,7 @@ void PMMainMenu::build_content() {
 			content->add_child(card(S("МАТЧ"), S("Товарищеский матч"), S("Выберите соперника, сложность и длительность"), Color::html("3b82f6"), [this] { quick_match(); }, 200, -1.f, S("ИГРАТЬ  ›")));
 			HBoxContainer *h = row();
 			h->add_child(card(S("ТУРНИР"), S("Лига"), league_sub, Color::html("8b5cf6"), [] { PMApp::go("league"); }, 168, g.league.round / 7.f));
-			h->add_child(card(S("ОНЛАЙН"), S("PvP по Wi-Fi"), S("Двое на двух телефонах, у каждого кнопка АВТО"), Color::html("ef4444"), [] { PMApp::go("pvp"); }, 168));
+			h->add_child(card(S("ОНЛАЙН"), S("PvP по Wi-Fi"), S("Двое на двух устройствах, у каждого кнопка АВТО"), Color::html("ef4444"), [] { PMApp::go("pvp"); }, 168));
 		} break;
 		case 2: {
 			int lv = 0;
