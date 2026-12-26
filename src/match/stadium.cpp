@@ -215,8 +215,10 @@ vec3 turf_base(vec2 p, float e, out float s, out float w, out float n, out float
 	s = smoothstep(sw * 0.5 - e, sw * 0.5 + e, sx);
 	float sz = abs(fract((p.y + hw) / 13.6) - 0.5) * 13.6;
 	float s2 = smoothstep(3.4 - e, 3.4 + e, sz);
-	vec3 m1 = textureLod(macro_map, p / 61.0, 0.0).rgb;
-	vec3 m2 = textureLod(macro_map, p.yx / 13.0 + 0.37, 0.0).rgb;
+	// mip level by hand: this also runs in a vertex shader
+	float px = max(e - 0.05 * float(!painted), 0.0005) * float(textureSize(macro_map, 0).x);
+	vec3 m1 = textureLod(macro_map, p / 61.0, max(0.0, log2(px / 61.0))).rgb;
+	vec3 m2 = textureLod(macro_map, p.yx / 13.0 + 0.37, max(0.0, log2(px / 13.0))).rgb;
 	n = m1.r * 0.6 + m2.r * 0.4;
 	vec3 col = mix(c1, c2, s * 0.8 + s2 * 0.2);
 	col *= 0.78 + 0.44 * n;
