@@ -29,6 +29,8 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
 #include <godot_cpp/classes/scene_tree_timer.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -199,8 +201,10 @@ void PMApp::restart_with(bool compat) {
 bool PMApp::check_renderer() {
 	if (!GameData::rd() || !OS::get_singleton()->has_feature("macos") || OS::get_singleton()->has_feature("editor")) return false;
 	GameData &g = GameData::get();
-	if (FileAccess::file_exists(BOOT_FLAG)) {
+	int tries = FileAccess::file_exists(BOOT_FLAG) ? (int)FileAccess::get_file_as_string(BOOT_FLAG).to_int() : 0;
+	if (tries >= 2) { // two starts in a row without a picture
 		DirAccess::remove_absolute(BOOT_FLAG);
+		tries = 0;
 		if (!g.settings.compat) {
 			g.settings.compat = true;
 			g.save();
@@ -212,7 +216,7 @@ bool PMApp::check_renderer() {
 		return true;
 	}
 	Ref<FileAccess> f = FileAccess::open(BOOT_FLAG, FileAccess::WRITE);
-	if (f.is_valid()) f->store_string("1");
+	if (f.is_valid()) f->store_string(I(tries + 1));
 	return false;
 }
 
@@ -431,6 +435,7 @@ void PMApp::_process(double delta) {
 		alive_t += delta;
 		if (alive_t > 4.0) {
 			alive_t = -1.0;
+			UtilityFunctions::print("PM ready: ", RenderingServer::get_singleton()->get_current_rendering_method(), ", ", (int64_t)Time::get_singleton()->get_ticks_msec(), " ms since start, ", (int64_t)Engine::get_singleton()->get_frames_per_second(), " fps");
 			if (FileAccess::file_exists(BOOT_FLAG)) DirAccess::remove_absolute(BOOT_FLAG);
 		}
 	}

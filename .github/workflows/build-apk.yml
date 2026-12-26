@@ -195,7 +195,11 @@ jobs:
           G=~/godot/Godot.app/Contents/MacOS/Godot
           $G --headless --import --path . || true
           mkdir -p ../build
-          $G --headless --path . --export-release "macOS" "../build/Pitch Masters.app"
+          # with a window: the shader baker compiles the Metal shaders into the app, so the first start is quick
+          bounded() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          bounded 600 $G --path . --rendering-method forward_plus res://tests/bake.tscn 2>&1 | tail -20
+          ls assets/bake | wc -l
+          bounded 1500 $G --path . --export-release "macOS" "../build/Pitch Masters.app" 2>&1 | tail -40
           cd ../build
           codesign --force --deep --sign - "Pitch Masters.app"
           codesign --verify --deep --strict --verbose=2 "Pitch Masters.app"
@@ -213,7 +217,8 @@ jobs:
           head -60 shots/look.log
           "build/Pitch Masters.app/Contents/MacOS/Pitch Masters" > shots/app.log 2>&1 &
           P=$!
-          sleep 40
+          for i in $(seq 40); do sleep 5; grep -q "PM ready" shots/app.log && break; done
+          sleep 3
           screencapture -x shots/app.png || true
           if kill -0 $P 2>/dev/null; then echo "APP RUNS"; kill $P; else echo "APP STOPPED"; cat shots/app.log; exit 1; fi
           cat shots/app.log | head -40

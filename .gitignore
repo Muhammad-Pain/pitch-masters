@@ -17,3 +17,4 @@ game/.godot/
 *.keystore
 *.jks
 *.p12
+game/assets/bake/
